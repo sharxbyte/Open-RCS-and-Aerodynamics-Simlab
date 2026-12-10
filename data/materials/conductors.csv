@@ -1,0 +1,10 @@
+material,condition,temperature_k,resistivity_ohm_m,conductivity_s_m,f_min_ghz,f_max_ghz,heat_k_w_mk,source,location,status
+Gold,,293,2.214e-8,4.517e7,0.001,1000,,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209",measured
+Copper,,293,1.678e-8,5.959e7,0.001,1000,,Matula 1979 (doi 10.1063/1.555614),"Table 2, p. 1161",measured
+Aluminium,,293,2.650e-8,3.774e7,0.001,1000,,Desai et al. 1984 (doi 10.1063/1.555725),"Table 1, p. 1133",measured
+Aluminium alloy 7039,,280,4.499e-8,2.223e7,0.001,1000,154,"Hust, Weitzel and Powell 1971 (doi 10.6028/jres.075a.025)","Table 7, last row",measured
+Titanium alloy A-110AT,,300,1.636e-6,6.112e5,0.001,1000,8.17,"Hust, Weitzel and Powell 1971 (doi 10.6028/jres.075a.025)","Table 6, last row",measured
+Nickel alloy Inconel 718,,280,1.144e-6,8.741e5,0.001,1000,10.9,"Hust, Weitzel and Powell 1971 (doi 10.6028/jres.075a.025)","Table 8, last row",measured
+Nickel alloy Hastelloy X,,300,1.151e-6,8.688e5,0.001,1000,10.4,"Hust, Weitzel and Powell 1971 (doi 10.6028/jres.075a.025)","Table 9, last row",measured
+Carbon fibre laminate (IM7/977-3),along the outer fibres,,2.2e-4,4500,8,12,,Galehdar et al. 2011 (doi 10.2528/pier11031512),"Fig. 4(b), p. 129, at 10 GHz",read from figure
+Carbon fibre laminate (IM7/977-3),across the outer fibres,,8.7e-4,1150,8,12,,Galehdar et al. 2011 (doi 10.2528/pier11031512),"Fig. 4(b), p. 129, at 10 GHz",read from figure

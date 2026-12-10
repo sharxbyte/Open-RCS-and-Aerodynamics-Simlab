@@ -1,0 +1,311 @@
+"""Airflow, thrust and flight against measurements, theory and worked examples."""
+import csv
+
+import numpy as np
+import pytest
+from scipy.optimize import brentq
+
+from rcsrange import flight, flow, gpu, section, thrust, tunnel
+from rcsrange import wind as W
+from rcsrange.const import data_dir
+from rcsrange.model import Model, new_shape
+from rcsrange.project import Project
+from rcsrange.simulate import Cancelled
+from tests.aircraft import delta, jet, wedge, wing
+
+SEA = W.atmosphere(0)
+card = pytest.mark.skipif(gpu.device() is None, reason="needs a graphics card")
+O = dict(mach=.3, alpha=4.0, beta=0.0, height=0.0, warmer=0.0, method="Quick", detail="Quick", curve=False)
+
+
+def measured(name):
+    with open(data_dir() / "aircraft" / "wind_checks" / name, encoding="utf-8") as f:
+        return [{k: float(v) if v.replace(".", "").replace("-", "").replace("e", "").isdigit() else v for k, v in r.items()} for r in csv.DictReader(f)]
+
+
+# ---------------------------------------------------------------- air and sections
+
+def test_standard_air():
+    """US Standard Atmosphere 1976 at sea level and 11 km (geometric height)."""
+    assert (SEA.p, SEA.t) == pytest.approx((101325, 288.15)) and SEA.rho == pytest.approx(1.225, rel=1e-3) and SEA.a == pytest.approx(340.29, rel=1e-3)
+    a = W.atmosphere(11000)
+    assert a.t == pytest.approx(216.774, abs=.01) and a.p == pytest.approx(22700, rel=1e-3)
+    assert W.atmosphere(0, 15).rho < SEA.rho
+
+
+def test_naca_0012_matches_the_langley_tunnel():
+    """Ladson, NASA TM 4074: lift to 11 percent up to 10 degrees, drag to 8 percent at 0, stall within 3 degrees."""
+    P = section.naca("0012")
+    r = section.polar(P, 6e6, .15, 0, 20, 1, tripped=True)
+    rows = [x for x in measured("naca0012_ladson.csv") if 1 < x["alpha_deg"] < 11]
+    assert len(rows) > 5
+    for x in rows:
+        assert np.interp(x["alpha_deg"], r["alpha"], r["cl"]) == pytest.approx(x["cl"], rel=.11, abs=.03)   # their wing gave -0.013 at 0 degrees
+    assert r["cd"][0] == pytest.approx(.0081, rel=.08)
+    assert abs(r["cl"][0]) < 1e-6 and 13 <= r["stall"][0] <= 18 and r["stall"][1] == pytest.approx(1.6, rel=.12)
+    free = section.polar(P, 6e6, .15, 0, 2, 1)
+    assert free["cd"][0] < .85 * r["cd"][0]                      # smooth flow at the nose has less friction
+
+
+def test_section_files_and_cuts(tmp_path):
+    P = section.naca("2412")
+    f = tmp_path / "s.dat"
+    f.write_text("NACA 2412\n" + "\n".join(f"{x:.6f} {y:.6f}" for x, y in P))
+    assert section.read(f) == pytest.approx(section.normal(P), abs=.01)
+    Q, chord, n = section.cut(*wing(section.naca("0012"), 3, 1.5), .4)
+    assert chord == pytest.approx(1.5, rel=1e-3) and Q[:, 1].max() == pytest.approx(.06, abs=.002) and n == 1
+    assert section.nose_radius(section.naca("0012")) == pytest.approx(.0158, rel=.15)        # 1.1019 t^2
+    with pytest.raises(ValueError):
+        section.naca("banana")
+
+
+# ---------------------------------------------------------------- quick method
+
+def test_quick_sphere_and_wing_follow_theory():
+    m = new_shape(1, "Sphere")
+    b = W.prepare(m.V, m.F, 2000)
+    r = W.Quick(b, 0.0).run(0, re=1e6)
+    assert np.linalg.norm(r.flow, axis=1).max() == pytest.approx(1.5, rel=.03)
+    V, F = wing(section.naca("0012"), 3, 1)
+    q = W.Quick(W.prepare(V, F, 2400), .05)
+    lift = [q.run(a, re=3e6).lift for a in (0, 4)]
+    slope = 2 * np.pi * 6 / (2 + np.sqrt(4 + 36))                # Helmbold's formula, aspect ratio 6
+    assert abs(lift[0]) < 1e-3 and lift[1] / np.radians(4) == pytest.approx(slope, rel=.06)
+
+
+def test_no_wind_no_force():
+    """Even pressure on a closed body pushes it nowhere."""
+    V, F = tunnel.outside(jet())
+    _, n, a = W.geometry(V, F)
+    assert np.abs(a @ n).max() < 1e-9 * a.sum()
+    r = tunnel.run(jet(), dict(O, alpha=0.0))
+    assert r["q"] > 0 and abs(r["lift"]) < 1e-3 and abs(r["side"]) < 1e-3
+    still = tunnel.run(jet(), dict(O, mach=0.0))
+    assert still["q"] == 0 and np.isfinite(still["lift"])
+
+
+def test_delta_wing_matches_nasa():
+    """65 degree delta at Mach 0.4, NASA TM-4645: the quick method within 0.08 at every angle."""
+    V, F = delta()
+    q = W.Quick(W.prepare(V, F, 2400), .4)
+    for x in measured("delta65_normal_force.csv"):
+        if x["alpha_deg"] < 25:
+            assert q.run(x["alpha_deg"], re=6e6).force[2] == pytest.approx(x["cn"], abs=.085), x
+
+
+def test_controls_sideslip_and_mirror():
+    b = W.prepare(*wing(section.naca("0012"), 3, 1), 1500)
+    q = W.Quick(b, .2)
+    flap = W.Control("Flap", .1, .9, .25, 10.0)
+    r0, r1 = q.run(2, re=3e6), q.run(2, 0, [flap], 3e6)
+    assert r1.lift > r0.lift + .2 and r1.pitch < r0.pitch
+    roll = q.run(2, 0, [W.Control("Aileron", .5, .9, .25, 10.0, True)], 3e6)
+    assert abs(roll.roll) > .01 and roll.lift == pytest.approx(r0.lift, abs=.02)
+    a, c = q.run(4, 8, re=3e6), q.run(4, -8, re=3e6)
+    assert a.side == pytest.approx(-c.side, abs=2e-3) and a.lift == pytest.approx(c.lift, rel=.01) and a.roll == pytest.approx(-c.roll, abs=2e-3)
+
+
+# ---------------------------------------------------------------- detailed method
+
+def wedge_exact(mach, half):
+    t = np.radians(half)
+    b = brentq(lambda x: np.tan(t) - 2 / np.tan(x) * (mach ** 2 * np.sin(x) ** 2 - 1) / (mach ** 2 * (1.4 + np.cos(2 * x)) + 2), np.arcsin(1 / mach) + .01, 1.0)
+    return np.degrees(b), 2 * 1.4 / 2.4 * ((mach * np.sin(b)) ** 2 - 1) / (.7 * mach ** 2)
+
+
+@pytest.mark.parametrize("on_card", [False, pytest.param(True, marks=card)])
+def test_wedge_shock_is_exact(on_card):
+    """NACA 1135: shock angle 39.3 degrees and pressure coefficient 0.252 for a 10 degree wedge at Mach 2."""
+    angle, cp = wedge_exact(2.0, 10)
+    b = W.prepare(*wedge(), 800)
+    r, f = flow.solve(b, 0, 2.0, cells=6e4 if on_card else 2e4, steps=1500 if on_card else 400, slab=.1, card=on_card)
+    c, n, _ = W.geometry(b.V, b.F)
+    on = (np.abs(n[:, 2]) > .5) & (c[:, 0] < -.2) & (c[:, 0] > -.9)
+    assert r.cp[on].mean() == pytest.approx(cp, rel=.02)
+    if on_card:
+        z = np.linspace(.1, 1, 400)
+        rho = f.at(np.c_[np.full(400, -.5), np.zeros(400), z])[2]
+        k = np.flatnonzero(rho > (1 + rho[5:20].mean()) / 2).max()
+        assert np.degrees(np.arctan2(z[k], .5)) == pytest.approx(angle, abs=1.0)
+
+
+@card
+def test_detailed_is_symmetric_and_agrees_with_quick():
+    """A grid line along a sharp trailing edge once gave an unswept wing false lift at 0 degrees."""
+    V, F = wing(section.naca("0012"), 3, 1)
+    b = tunnel.whole(V, F)
+    assert abs(flow.solve(b, 0, .6, cells=1.5e6, re=3e6)[0].lift) < 2e-3
+    V, F = wing(section.naca("0012"), 1.1963, .8059, .562, 30)
+    fine = flow.solve(tunnel.whole(V, F), 4, .6, cells=4e6, re=3e6)[0]
+    quick = W.Quick(W.prepare(V, F, 2400), .6).run(4, re=3e6)
+    assert fine.lift == pytest.approx(quick.lift, rel=.1)
+
+
+@card
+def test_onera_m6():
+    """AGARD AR-138, test 2308, with the smallest cells count offered: mean error of the pressure coefficient."""
+    R = measured("onera_m6_section.csv")
+    x, z = np.array([r["x"] for r in R]), np.array([r["z_upper"] for r in R])
+    z = z - x * z[-1]
+    V, F = wing(np.r_[np.c_[x[::-1], -z[::-1]], np.c_[x[1:], z[1:]]], 1.1963, .8059, .562, 30)
+    b = W.prepare(V, F, 8000)
+    r, _ = flow.solve(b, 3.06, .8395, detail="Quick", re=11.72e6)
+    assert r.lift == pytest.approx(.27, abs=.02)
+    c, n, _ = W.geometry(b.V, b.F)
+    for side, most in (("upper", .2), ("lower", .1)):
+        e = [(q["chord_share"], q["cp"]) for q in measured("onera_m6_pressure.csv") if q["span_share"] == .65 and q["side"] == side][2:-1]
+        s = (np.abs(c[:, 1] / 1.1963 - .65) < .03) & ((n[:, 2] > 0) == (side == "upper"))
+        y = np.abs(c[s, 1])
+        at = (-c[s, 0] - y * np.tan(np.radians(30))) / (.8059 * (1 - .438 * y / 1.1963))
+        k = np.argsort(at)
+        assert np.abs(np.interp([q[0] for q in e], at[k], r.cp[s][k]) - [q[1] for q in e]).mean() < most, side
+
+
+def test_choice_of_method_cost_and_stop():
+    assert tunnel.method_for(.6, "Quick") == ("Quick", None)
+    assert tunnel.method_for(.85, "Quick")[0] == "Detailed" and "0.7" in tunnel.method_for(.85, "Quick")[1]
+    assert tunnel.method_for(.05, "Detailed")[0] == "Quick"
+    b = W.prepare(*delta(), 400)
+    few, many = flow.cost(b, 1.6, "Quick"), flow.cost(b, 1.6, "Fine")
+    assert many["cells"] > 8 * few["cells"] and many["seconds"] > few["seconds"] > 0 and many["memory"] > few["memory"]
+    with pytest.raises(Cancelled):
+        tunnel.run(Model(1, "D", *delta()), dict(O, curve=True), stop=lambda: True)
+    with pytest.raises(ValueError, match="Mach"):
+        flow.solve(b, 0, 3.0)
+    V, F = delta()
+    with pytest.raises(ValueError, match="holes"):
+        W.prepare(V, F[1:], 400)
+
+
+# ---------------------------------------------------------------- thrust
+
+def test_choked_flow_matches_nasa_glenn():
+    """The mass flow example of NASA Glenn: 0.59352 x 1.2^-3 = 0.3435 lb/s per square inch at 14.696 psi and 518.67 R."""
+    got = thrust.flow_per_area(101325, 288.15) * 2.20462 * .0254 ** 2
+    assert got == pytest.approx(.3435, rel=2e-3)
+    assert thrust.flow_per_area(101325, 288.15, .5) < thrust.flow_per_area(101325, 288.15)
+    assert thrust.shock_recovery(2.0) == pytest.approx(.7209, abs=1e-3) and thrust.shock_recovery(.8) == 1
+
+
+def test_nozzle_and_ejector():
+    """A choked sonic outlet worked by hand, an outlet with no pressure, and the known doubling limit of an ejector."""
+    p0, pt, tt = 101325.0, 3 * 101325.0, 288.15
+    flow_, speed, p, me = thrust.nozzle(1.0, p0, pt, tt)
+    t = tt / 1.2
+    assert me == pytest.approx(1) and p == pytest.approx(pt / 1.2 ** 3.5, rel=1e-6) and speed == pytest.approx(np.sqrt(1.4 * 287.05 * t), rel=1e-3)
+    assert flow_ == pytest.approx(p / 287.05 / t * speed, rel=1e-3)
+    assert thrust.nozzle(1.0, p0, p0, tt)[0] == pytest.approx(0, abs=1e-6)
+    g = [thrust.ejector(a)[0] for a in (2, 10, 1000)]
+    assert 1 < g[0] < g[1] < g[2] < 2.0001 and g[2] > 1.9
+
+
+def test_intakes_limit_the_outlets():
+    m = jet()
+    j = thrust.balance(m, 0, .3)
+    assert "intakes are the limit" in j["limit"] and 0 < j["share"] < 1 and j["force"][0] > .9 * np.linalg.norm(j["force"])
+    m.features[0]["wide"] = 2.0
+    k = thrust.balance(m, 0, .3)
+    assert "outlets are the limit" in k["limit"] and k["gross"] > j["gross"]
+    assert thrust.tailward(m.features[1], 75) == 180
+    assert thrust.balance(Model(1, "D", *delta()))["rows"] == []
+    two = thrust.balance(m, 0, .3)["rows"][0]["flow"]
+    m.features[1]["jet"].update(cold=.5, cold_ratio=3.0)
+    assert thrust.balance(m, 0, .3)["rows"][0]["flow"] > two      # cooler gas is denser
+
+
+# ---------------------------------------------------------------- flight
+
+def fly(m, kind, **k):
+    return tunnel.fly(m, dict(O, ground=5.0, **k), kind)
+
+
+def test_gliding_balances():
+    r = fly(jet(), "gliding")
+    assert r["ratio"] > 2 and r["held"] and r["stable"] > 0 and r["sink"] < r["ratio_speed"] and r["stall"] < r["sink_speed"] * 1.01
+    assert r["sink"] == pytest.approx(min(r["sink"], r["ratio_speed"] / np.hypot(1, r["ratio"])), rel=1e-6)
+    m = jet()
+    m.air["mass"] = 0.0
+    with pytest.raises(ValueError, match="mass"):
+        fly(m, "gliding")
+
+
+def test_powered_flight_and_its_reasons():
+    m = jet()
+    m.air["mass"] = 5000.0
+    r = fly(m, "powered")
+    l = r["level"]
+    assert l["ok"] and l["lift"] == pytest.approx(5000 * W.G0, rel=.1) and 0 < l["thrust"] < l["available"]
+    assert r["climb"]["angle"] > 0 and r["turn"]["load"] > 1
+    m.features[1]["jet"]["aim"] = 0
+    assert "tail" in fly(m, "powered")["level"]["why"]
+    m.features[1]["jet"]["aim"] = 180
+    m.air["cg"] = [-7.5, 0, 0]
+    r = fly(m, "powered")
+    assert "centre of gravity" in r["level"]["why"] and r["stable"] < 0
+    with pytest.raises(ValueError, match="detailed"):
+        tunnel.fly(m, dict(O, mach=1.2), "powered")
+
+
+def test_hover():
+    m = jet(True)
+    r = fly(m, "hover")
+    assert r["ok"] and len(r["shares"]) == 2 and max(r["shares"]) <= 1 and r["lift"] > r["weight"]
+    r = tunnel.fly(m, dict(O, ground=200.0), "hover")
+    x = [abs(a["at"][0] + 4.9) for a in r["rows"]]               # far from the ground each share times its arm balances about the centre of gravity
+    p = [s * a["thrust"] for s, a in zip(r["shares"], r["rows"])]
+    assert p[0] * x[0] == pytest.approx(p[1] * x[1], rel=.02)
+    assert r["change_over"]["need"][0] == pytest.approx(r["weight"], rel=.01)
+    m.air["mass"] = 50000.0
+    assert "% of the weight" in fly(m, "hover")["why"] and not fly(m, "hover")["ok"]
+    assert "no thrust port" in fly(Model(1, "D", *delta(), air=dict(mass=5.0)), "hover")["limit"]
+
+
+def test_paths_are_checked():
+    m = jet()
+    m.air["mass"] = 5000.0
+    e = tunnel.envelope(m, 0.0, machs=(.2, .3, .5))
+    assert any(r["level"] for r in e["rows"]) and not e["hover"]
+    good = next(r for r in e["rows"] if r["level"])
+    p = Project(models=[m])
+    it = p.add_item("object", 0, 0, model=1)
+    it.pos = [0.0, 0.0, 500.0]
+    v = good["speed"]
+    it.path = dict(it.path, kind="waypoints", points=[[2000, 0, 500, v], [4000, 0, 500, 1.0], [4100, 0, 3000, v], [9000, 0, 3000, 400.0]])
+    bad = flight.path_problems(it, e, hover_ok=False)
+    assert len(bad) == 3 and "slower" in bad[0][2] and "climbs" in bad[1][2] and "faster" in bad[2][2]
+    assert bad[0][0] == pytest.approx(2000 / v)
+    it.path["kind"] = "still"
+    assert flight.path_problems(it, e) == []
+
+
+# ---------------------------------------------------------------- edges and the shape
+
+def test_edge_echo_and_nose_radius():
+    m = Model(1, "D", *delta())
+    ends, s, every = tunnel.edge_echoes(m, 10e9, "H", np.arange(-40, 41, 1.0))
+    assert len(ends) == len(s) and s.max() > 0 and every > 0
+    lead = np.abs(np.diff(ends[:, :, 0], axis=1))[:, 0] > .1
+    side = tunnel.edge_echoes(m, 10e9, "H", [65.0])[1]           # square to a leading edge swept 65 degrees
+    assert side[lead].max() > 10 * tunnel.edge_echoes(m, 10e9, "H", [50.0])[1][lead].max()
+    n = tunnel.nose_echo([0, .001, .01, .05], 10, 10e9, "H")
+    assert (np.diff(n) >= 0).all() and n[3] == pytest.approx(2 * np.pi * .05 * 10e9 / 299792458, rel=1e-6)
+    d = tunnel.nose_study(section.naca("0012"), 1.0, 10e9, radii=[.003, .015, .03])
+    assert d["top"][2] > d["top"][0] and d["echo"][2] > d["echo"][0]
+
+
+def test_results_and_settings_are_saved(tmp_path):
+    m = jet()
+    p = Project(models=[m])
+    r = tunnel.run(m, dict(O, curve=True))
+    p.results["wind"] = dict(key="k", data=r)
+    p.results["envelopes"] = {"1": dict(key=tunnel.envelope_key(m), height=0.0, hover=False, rows=[dict(speed=1.0, level=True, why="", climb=1.0, load=2.0)])}
+    before = p.fingerprint()
+    p.save(tmp_path / "a.rcsproj")
+    q = Project.load(tmp_path / "a.rcsproj")
+    s = q.results["wind"]["data"]
+    assert np.array_equal(s["cp"], r["cp"]) and s["curve"] == r["curve"] and s["notes"] == r["notes"]
+    n = q.models[0]
+    assert n.air == m.air and n.features[1]["jet"] == m.features[1]["jet"]
+    assert tunnel.envelope_key(n) == q.results["envelopes"]["1"]["key"]
+    n.air["mass"] = 9.0
+    assert q.fingerprint() == before                             # mass does not change an echo

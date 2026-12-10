@@ -1,0 +1,152 @@
+"""What air, rain and the ground do to a radar signal on its way."""
+from __future__ import annotations
+
+import csv
+from functools import lru_cache
+
+import numpy as np
+
+from .const import C0, EARTH_R_EFF, data_dir
+from .materials import library
+
+GROUNDS = ["Very dry ground (ITU)", "Medium dry ground (ITU)", "Wet ground (ITU)", "Concrete (ITU)"]
+CLEAR = dict(temp=15.0, humidity=58.0, rain=0.0, rain_top=3000.0)     # 58% at 15 C is the 7.5 g/m3 used by the ITU
+
+
+@lru_cache(maxsize=None)
+def _table(name):
+    with open(data_dir() / f"air/{name}.csv", encoding="utf-8-sig", newline="") as f:
+        return list(csv.reader(f))[1:]
+
+
+@lru_cache(maxsize=None)
+def _lines(name):
+    return np.array(_table(name), float).T
+
+
+def vapour_density(temp_c, humidity):
+    """g/m3 from relative humidity in percent (Magnus form, as in ITU-R P.453)."""
+    e = humidity / 100 * 6.1121 * np.exp(17.502 * temp_c / (temp_c + 240.97))
+    return 216.7 * e / (temp_c + 273.15)
+
+
+def gas_loss(f, temp_c=15.0, total_hpa=1013.25, vapour=7.5):
+    """Loss in dB/km in clear air (ITU-R P.676-13, Annex 1, eqs. 1 to 9)."""
+    f, T = f / 1e9, temp_c + 273.15
+    th, e = 300 / T, vapour * T / 216.7
+    p = total_hpa - e
+
+    def shape(f0, w, d):
+        return f / f0 * ((w - d * (f0 - f)) / ((f0 - f) ** 2 + w ** 2) + (w - d * (f0 + f)) / ((f0 + f) ** 2 + w ** 2))
+    f0, a1, a2, a3, a4, a5, a6 = _lines("oxygen_lines")
+    w = np.sqrt((a3 * 1e-4 * (p * th ** (.8 - a4) + 1.1 * e * th)) ** 2 + 2.25e-6)
+    n = (a1 * 1e-7 * p * th ** 3 * np.exp(a2 * (1 - th)) * shape(f0, w, (a5 + a6 * th) * 1e-4 * (p + e) * th ** .8)).sum()
+    d = 5.6e-4 * (p + e) * th ** .8
+    n += f * p * th ** 2 * (6.14e-5 / (d * (1 + (f / d) ** 2)) + 1.4e-12 * p * th ** 1.5 / (1 + 1.9e-5 * f ** 1.5))
+    f0, b1, b2, b3, b4, b5, b6 = _lines("water_vapour_lines")
+    w = b3 * 1e-4 * (p * th ** b4 + b5 * e * th ** b6)
+    w = .535 * w + np.sqrt(.217 * w ** 2 + 2.1316e-12 * f0 ** 2 / th)
+    n += (b1 * .1 * e * th ** 3.5 * np.exp(b2 * (1 - th)) * shape(f0, w, 0)).sum()
+    return float(.1820 * f * n)
+
+
+def rain_coefficients(f, pol):
+    """(k, alpha) for 1 to 1000 GHz (ITU-R P.838-3, eqs. 2 and 3)."""
+    out, x = [], np.log10(f / 1e9)
+    for name in ("k" + pol, "a" + pol):
+        r = [q for q in _table("rain_coefficients") if q[0] == name]
+        a, b, c = np.array([q[2:5] for q in r], float).T
+        v = (a * np.exp(-((x - b) / c) ** 2)).sum() + float(r[0][5]) * x + float(r[0][6])
+        out.append(10 ** v if name[0] == "k" else v)
+    return float(out[0]), float(out[1])
+
+
+def rain_loss(f, rate, pol="V"):
+    """dB/km for rain in mm/h. Below 1 GHz rain is ignored."""
+    if rate <= 0 or f < 1e9:
+        return 0.0
+    k, a = rain_coefficients(f, pol)
+    return k * rate ** a
+
+
+def path_loss(f, z1, z2, length, weather=CLEAR, pol="V"):
+    """(clear-air loss, rain loss) in dB along straight paths between heights z1 and z2 in metres.
+
+    Air follows the standard atmosphere and water vapour halves every 1.4 km (a scale height of 2 km).
+    """
+    z1, z2, length = np.broadcast_arrays(*[np.asarray(x, float) for x in (z1, z2, length)])
+    w = {**CLEAR, **(weather or {})}
+    h = np.linspace(0, max(float(np.max(z1, initial=0)), float(np.max(z2, initial=0)), 1.0), 24)
+    v0 = vapour_density(w["temp"], w["humidity"])
+    g = np.array([gas_loss(f, w["temp"] - .0065 * min(x, 11_000), 1013.25 * max(1 - 2.25577e-5 * min(x, 20_000), .05) ** 5.2559,
+                           v0 * np.exp(-x / 2000)) for x in h])
+    s = np.linspace(0, 1, 25)
+    z = np.maximum(z1[..., None] + (z2 - z1)[..., None] * s, 0)
+    gas = np.interp(z, h, g).mean(-1) * length / 1000
+    wet = (z <= w["rain_top"]).mean(-1)
+    return gas, rain_loss(f, w["rain"], pol) * wet * length / 1000
+
+
+def sea_permittivity(f, t=10.0, s=35.0):
+    """ITU-R P.527-6, eqs. 8 to 27. Loss is negative imaginary."""
+    f = f / 1e9
+    th = 300 / (t + 273.15) - 1
+    es = 77.66 + 103.3 * th
+    e1, ei = .0671 * es, 3.52 - 7.52 * th
+    f1 = 20.20 - 146.4 * th + 316 * th ** 2
+    f2 = 39.8 * f1
+    ess = es * np.exp(-3.33330e-3 * s + 4.74868e-6 * s ** 2)
+    f1s = f1 * (1 + s * (2.3232e-3 - 7.9208e-5 * t + 3.6764e-6 * t ** 2 + 3.5594e-7 * t ** 3 + 8.9795e-9 * t ** 4))
+    e1s = e1 * np.exp(-6.28908e-3 * s + 1.76032e-4 * s ** 2 - 9.22144e-5 * t * s)
+    f2s = f2 * (1 + s * (-1.99723e-2 + 1.81176e-4 * t))
+    eis = ei * (1 + s * (-2.04265e-3 + 1.57883e-4 * t))
+    s35 = 2.903602 + 8.607e-2 * t + 4.738817e-4 * t ** 2 - 2.991e-6 * t ** 3 + 4.3047e-9 * t ** 4
+    r15 = s * (37.5109 + 5.45216 * s + 1.4409e-2 * s ** 2) / (1004.75 + 182.283 * s + s ** 2)
+    a0 = (6.9431 + 3.2841 * s - 9.9486e-2 * s ** 2) / (84.850 + 69.024 * s + s ** 2)
+    a1 = 49.843 - .2276 * s + .198e-2 * s ** 2
+    sig = s35 * r15 * (1 + a0 * (t - 15) / (a1 + t))
+    a, b = 1 + (f / f1s) ** 2, 1 + (f / f2s) ** 2
+    return ((ess - e1s) / a + (e1s - eis) / b + eis
+            - 1j * (f / f1s * (ess - e1s) / a + f / f2s * (e1s - eis) / b + 18 * sig / f))
+
+
+def fresnel(eps, grazing, pol):
+    """Reflection of level ground at a grazing angle. Close to -1 for both polarizations near zero."""
+    s = np.sin(grazing)
+    q = np.sqrt(eps - np.cos(grazing) ** 2 + 0j)
+    q = np.where(q.imag > 0, -q, q)
+    return (s - q) / (s + q) if pol == "H" else (eps * s - q) / (eps * s + q)
+
+
+def ground_factor(site, a, b, f, pol="V", pattern=None):
+    """Field at b relative to free space, with one bounce off the ground or sea between a and b.
+
+    pattern(direction unit vector) gives the antenna's field toward the bounce, relative to the straight
+    path. The surface is taken as level where the bounce happens, on an Earth with normal refraction.
+    """
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    D = float(np.hypot(*(b - a)[:2]))
+    if D < 1 or not site.reflect:
+        return 1.0
+    d1 = D / 2
+    for _ in range(30):                               # the bounce divides the path as the two heights do
+        p = a[:2] + (b - a)[:2] * d1 / D
+        z = float(site.surface(*p))
+        h1, h2 = a[2] - z - d1 ** 2 / (2 * EARTH_R_EFF), b[2] - z - (D - d1) ** 2 / (2 * EARTH_R_EFF)
+        if h1 <= 0 or h2 <= 0:
+            return 1.0                                # below the local horizon: ridge loss handles it
+        new = D * h1 / (h1 + h2)
+        if abs(new - d1) < 1e-6 * D:
+            break
+        d1 = .5 * (d1 + new)
+    g, k = np.arctan2(h1 + h2, D), 2 * np.pi * f / C0
+    sea = bool(site.is_water(*p))
+    eps = sea_permittivity(f, site.water_temp, site.salinity) if sea else library()[site.ground].props(f)[0]
+    rough = site.waves / 4 if sea else site.rough     # significant wave height is four times the RMS height
+    r = complex(fresnel(eps, g, pol)) * np.exp(-2 * (k * rough * np.sin(g)) ** 2)
+    r /= np.sqrt(1 + 2 * d1 * (D - d1) / (EARTH_R_EFF * D * np.sin(g)))
+    extra = np.hypot(D, h1 + h2) - np.hypot(D, h1 - h2)
+    if pattern is not None:
+        v = np.r_[(b - a)[:2] / D * np.cos(g), -np.sin(g)]
+        r *= pattern(v)
+    return abs(1 + r * np.exp(-1j * k * extra))

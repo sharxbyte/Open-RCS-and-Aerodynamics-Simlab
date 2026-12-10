@@ -1,0 +1,655 @@
+"""Quick airflow over a whole model: pressure, lift and drag in seconds, up to Mach 0.7.
+
+Sources and doublets lie on the surface, and a sheet of doublets trails behind each sharp trailing edge (Morino's form of
+the panel method; Hess and Smith 1967, Katz and Plotkin 2001). Thin air at speed is handled by stretching the model along
+the wind (Goethert). Friction, blunt areas and leading-edge vortices are added by formula and kept apart in the result.
+
+Body axes: x to the nose, y to the left, z up. Angle of attack raises the nose; sideslip is wind from the right.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .simulate import Cancelled as Stopped
+
+QUICK_MACH = .7
+PANELS = {"Quick": 1200, "Normal": 2400, "Fine": 5000}
+G0, R, GAMMA = 9.80665, 287.053, 1.4
+
+
+# ---------------------------------------------------------------- air
+
+@dataclass(frozen=True)
+class Air:
+    t: float               # K
+    p: float               # Pa
+    rho: float
+    a: float               # speed of sound, m/s
+    mu: float              # viscosity, Pa s
+
+
+def atmosphere(height=0.0, warmer=0.0):
+    """The International Standard Atmosphere up to 32 km, at a height in m, optionally warmer by some degrees."""
+    h = 6356766 * height / (6356766 + height)
+    if not -500 <= h <= 32000:
+        raise ValueError("The standard atmosphere here covers heights from -500 m to 32 km")
+    t, p = 288.15, 101325.0
+    for base, top, rate in ((0, 11000, -.0065), (11000, 20000, 0.0), (20000, 32000, .001)):
+        d = min(h, top) - base
+        p *= np.exp(-G0 * d / (R * t)) if rate == 0 else ((t + rate * d) / t) ** (-G0 / (R * rate))
+        t += rate * d
+        if h <= top:
+            break
+    t += warmer
+    return Air(t, float(p), float(p / (R * t)), float(np.sqrt(GAMMA * R * t)), float(1.458e-6 * t ** 1.5 / (t + 110.4)))
+
+
+def wind_vector(alpha, beta=0.0):
+    """Direction the air moves in body axes."""
+    a, b = np.radians(alpha), np.radians(beta)
+    return np.array([-np.cos(a) * np.cos(b), np.sin(b), np.sin(a) * np.cos(b)])
+
+
+def wind_axes(alpha, beta=0.0):
+    """Rows: drag, side force (to the left) and lift directions in body axes."""
+    a = np.radians(alpha)
+    d = wind_vector(alpha, beta)
+    up = np.array([np.sin(a), 0, np.cos(a)])
+    return np.array([d, np.cross(d, up), up])
+
+
+# ---------------------------------------------------------------- the mesh it works on
+
+@dataclass
+class Body:
+    V: np.ndarray
+    F: np.ndarray
+    src: np.ndarray                    # per face: face of the model it came from
+    tails: np.ndarray                  # (k, 4): node a, node b, face above, face below at each trailing edge
+    noses: np.ndarray                  # (k, 2) nodes of sharp leading edges
+    sweep: np.ndarray                  # sweep of each leading edge, degrees
+    area: float                        # reference area, m2
+    span: float
+    chord: float                       # mean aerodynamic chord
+    centre: np.ndarray                 # moment reference
+    wet: float
+    group: np.ndarray                  # per face: the panel it belongs to
+    skin: tuple = ()                   # the model as it came, (V, F)
+    base: float = 0.0                  # area of blunt tails, m2
+    note: list = field(default_factory=list)
+
+    def sharp(self):
+        """(share of the span whose leading edge is sharp and swept by more than 45 degrees, its mean sweep in radians, its middle)."""
+        on = self.sweep > 45
+        p, q = self.V[self.noses[on, 0]], self.V[self.noses[on, 1]]
+        w = np.abs(p[:, 1] - q[:, 1])
+        if w.sum() <= 0:
+            return 0.0, 0.0, self.centre
+        return float(min(w.sum() / self.span, 1)), float(np.radians((self.sweep[on] * w).sum() / w.sum())), ((p + q) / 2 * w[:, None]).sum(0) / w.sum()
+
+
+def closed(V, F):
+    """Why this mesh cannot be put in the wind, or None."""
+    E = np.sort(F[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    _, n = np.unique(E, axis=0, return_counts=True)
+    return None if (n % 2 == 0).all() else "The surface has holes in it. Repair it in the Model tab first"
+
+
+def _corners(y, v, tol):
+    """Places where a line bends by more than tol (Douglas and Peucker)."""
+    keep, todo = {0, len(y) - 1}, [(0, len(y) - 1)]
+    while todo:
+        i, j = todo.pop()
+        if j - i < 2:
+            continue
+        d = np.abs(v[i:j + 1] - np.interp(y[i:j + 1], y[[i, j]], v[[i, j]]))
+        k = i + int(d.argmax())
+        if d.max() > tol:
+            keep.add(k)
+            todo += [(i, k), (k, j)]
+    return sorted(keep)
+
+
+def _slice(T, y):
+    """The cut through triangles at one place along the span, as pieces from (x, z) to (x, z)."""
+    d = T[..., 1] - y
+    T, d = T[(d.min(1) < 0) & (d.max(1) >= 0)], d[(d.min(1) < 0) & (d.max(1) >= 0)]
+    if not len(T):
+        return np.zeros((0, 2, 2))
+    up = d >= 0
+    lone = np.where(up.sum(1) == 1, up.argmax(1), (~up).argmax(1))                # the corner alone on its side
+    i = np.arange(len(T))
+    out = []
+    for k in (1, 2):
+        j = (lone + k) % 3
+        w = d[i, lone] / (d[i, lone] - d[i, j])
+        out.append((T[i, lone] + w[:, None] * (T[i, j] - T[i, lone]))[:, [0, 2]])
+    return np.stack(out, 1)
+
+
+def _heights(seg, x):
+    """Highest and lowest point of a cut at each x, nan where there is none."""
+    a, b = seg[:, 0], seg[:, 1]
+    lo, hi = np.minimum(a[:, 0], b[:, 0]), np.maximum(a[:, 0], b[:, 0])
+    on = (x[:, None] >= lo - 1e-12) & (x[:, None] <= hi + 1e-12)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = np.clip(np.nan_to_num((x[:, None] - a[:, 0]) / (b[:, 0] - a[:, 0])), 0, 1)
+    z = a[:, 1] + w * (b[:, 1] - a[:, 1])
+    top, low = np.where(on, z, -np.inf).max(1), np.where(on, z, np.inf).min(1)
+    return np.where(on.any(1), top, np.nan), np.where(on.any(1), low, np.nan)
+
+
+def grid(V, F, want):
+    """The outside of a model as rows of four-sided panels from nose to tail, in pairs above and below.
+
+    Panels that do not match across a thin wing would give it lift it does not have. Anything between the top and the
+    bottom, such as a duct, is closed over. Returns (V, F, panel of each face, tails, sharp leading edges, notes)."""
+    T = V[F]
+    lo, hi = V.min(0), V.max(0)
+    b, y0 = hi[1] - lo[1], (hi[1] + lo[1]) / 2
+    nc = max(8, int(round(np.sqrt(want / 4.2))))
+    ns = max(6, int(round(want / 2 / nc / 2)) * 2)
+    y = np.linspace(-1, 1, 601) * .9995 * b / 2 + y0
+    ends = []
+    for q in y:
+        c = _slice(T, q)
+        ends.append((c[..., 0].max(), c[..., 0].min()) if len(c) else (np.nan, np.nan))
+    ends = np.array(ends)
+    ok = np.isfinite(ends[:, 0])
+    if ok.sum() < 5:
+        raise ValueError("This model has no width to put in the wind")
+    if not ok[ok.argmax():len(ok) - ok[::-1].argmax()].all():
+        raise ValueError("The quick method needs one connected model. Join the parts, or use the detailed method")
+    y, ends = y[ok], ends[ok]
+    tol = .004 * max(b, np.ptp(ends))
+    bends = {k for e in ends.T for k in _corners(y, e, tol)}
+    half = np.allclose(ends, ends[::-1], atol=tol / 4)
+    if half:
+        bends |= {len(y) - 1 - k for k in bends} | {len(y) // 2}
+    at = [min(bends)]
+    for k in sorted(bends):                                      # bends closer than half a panel count once
+        if y[k] - y[at[-1]] > .35 * b / ns:
+            at.append(k)
+    at[-1] = max(bends)
+    Y = []
+    for i, j in zip(at, at[1:]):
+        n = max(1, int(round((y[j] - y[i]) / b * ns)))
+        u = np.linspace(0, 1, n + 1)
+        if i == at[0] or j == at[-1]:                            # closer together at the tips
+            first, last = i == at[0], j == at[-1]
+            u = (1 - np.cos(np.pi * u)) / 2 if first and last else np.sin(np.pi / 2 * u) if last else 1 - np.cos(np.pi / 2 * u)
+        Y.append(y[i] + (y[j] - y[i]) * u[:-1])
+    Y = np.r_[np.concatenate(Y), y[at[-1]]]
+    u = (1 - np.cos(np.linspace(0, np.pi, nc + 1))) / 2
+    note, rows, tail, gap, blunt = [], [], [], False, 0.0
+    for q in Y:
+        c = _slice(T, q)
+        f, r = c[..., 0].max(), c[..., 0].min()
+        chord = max(f - r, 1e-9 * b)
+        top, low = _heights(c, f - chord * u)
+        bad = np.isnan(top)
+        if bad.any():
+            gap |= bool(bad[1:-1].any())
+            good = np.flatnonzero(~bad)
+            top, low = np.interp(u, u[good], top[good]), np.interp(u, u[good], low[good])
+        t97 = np.subtract(*_heights(c, np.array([r + .03 * chord])))[0]
+        end = top[-1] - low[-1]
+        tail.append(np.nan_to_num(t97 - end) / (.03 * chord) < 1.2 and end < .12 * chord)
+        blunt += (end / 2) * 1.0
+        top[0] = low[0] = (top[0] + low[0]) / 2
+        top[-1] = low[-1] = (top[-1] + low[-1]) / 2
+        rows.append((f - chord * u, np.full(nc + 1, q), top, low, end))
+    if gap:
+        note.append("There is open space between parts of this model seen from above. The quick method fills it in")
+    m, k = len(Y), nc + 1
+    X, YY, top, low = (np.array([r[i] for r in rows]) for i in range(4))
+    up = np.arange(m * k).reshape(m, k)
+    dn = up.copy()
+    dn[:, 1:-1] = m * k + np.arange(m * (k - 2)).reshape(m, k - 2)
+    P = np.vstack([np.stack([X, YY, top], -1).reshape(-1, 3), np.stack([X, YY, low], -1)[:, 1:-1].reshape(-1, 3)])
+    faces, group, tails, noses, n = [], [], [], [], 0
+
+    def quad(a, b, c, d, flip):
+        nonlocal n
+        tri = [t for t in ((a, b, c), (a, c, d)) if len(set(t)) == 3]
+        faces.extend([t[::-1] if flip else t for t in tri])
+        group.extend([n] * len(tri))
+        n += 1
+        return len(faces) - len(tri)
+    for i in range(m - 1):                                       # x falls along a row, y rises between rows
+        for j in range(nc):
+            a = quad(up[i, j], up[i, j + 1], up[i + 1, j + 1], up[i + 1, j], True)
+            d = quad(dn[i, j], dn[i, j + 1], dn[i + 1, j + 1], dn[i + 1, j], False)
+        if tail[i] and tail[i + 1]:
+            tails.append((up[i, nc], up[i + 1, nc], a, d))
+        noses.append((up[i, 0], up[i + 1, 0]))
+    for i, flip in ((0, False), (m - 1, True)):                  # close the tips
+        for j in range(nc):
+            quad(up[i, j], up[i, j + 1], dn[i, j + 1], dn[i, j], flip)
+    base = sum((rows[i][4] + rows[i + 1][4]) / 2 * (Y[i + 1] - Y[i]) for i in range(m - 1))
+    faces, group = np.array(faces), np.array(group)
+    ok = geometry(P, faces)[2] > 1e-12 * b * b
+    new = np.cumsum(ok) - 1
+    tails = [(p, q, new[a], new[d]) for p, q, a, d in tails if ok[a] and ok[d]]
+    return P, faces[ok], np.unique(group[ok], return_inverse=True)[1], np.array(tails, np.int64).reshape(-1, 4), np.array(noses), float(base), note
+
+
+def edges_of(V, F):
+    """(node a, node b, face left of a->b, face right) for every edge shared by two faces."""
+    E = F[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    f = np.repeat(np.arange(len(F)), 3)
+    s = np.sort(E, axis=1)
+    order = np.lexsort((s[:, 1], s[:, 0]))
+    s, E, f = s[order], E[order], f[order]
+    k = np.flatnonzero((s[1:] == s[:-1]).all(1))
+    return np.c_[E[k], f[k], f[k + 1]]
+
+
+def nearest_face(V, F, X, n):
+    """The face of the model under each point, facing the same way."""
+    from scipy.spatial import cKDTree
+    c, m, a = geometry(V, F)
+    P = V[F]
+    w = np.array([[4, 1, 1], [1, 4, 1], [1, 1, 4], [2, 2, 2], [6, 0, 0], [0, 6, 0], [0, 0, 6]]) / 6
+    S = np.einsum("kj,fjd->kfd", w, P).reshape(-1, 3)
+    k = min(24, len(S))
+    d, i = cKDTree(S).query(X, k=k)
+    d, f = d.reshape(len(X), -1), (i % len(F)).reshape(len(X), -1)
+    return f[np.arange(len(X)), np.argmin(d * (1.02 - (m[f] * n[:, None]).sum(-1)), axis=1)]
+
+
+def geometry(V, F):
+    P = V[F]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    a = np.linalg.norm(n, axis=1)
+    return P.mean(1), n / np.maximum(a, 1e-300)[:, None], a / 2
+
+
+def reference(V, F):
+    """(area seen from above, span, mean aerodynamic chord, moment reference), from the outline seen from above."""
+    lo, hi = V.min(0), V.max(0)
+    b = hi[1] - lo[1]
+    y = lo[1] + b * (np.arange(200) + .5) / 200
+    T = V[F]
+    front, back = np.full(200, -np.inf), np.full(200, np.inf)
+    for i in range(3):
+        A, B = T[:, i], T[:, (i + 1) % 3]
+        for k in range(200):
+            on = (A[:, 1] - y[k]) * (B[:, 1] - y[k]) <= 0
+            on &= A[:, 1] != B[:, 1]
+            if on.any():
+                w = (y[k] - A[on, 1]) / (B[on, 1] - A[on, 1])
+                x = A[on, 0] + w * (B[on, 0] - A[on, 0])
+                front[k], back[k] = max(front[k], x.max()), min(back[k], x.min())
+    c = np.maximum(np.where(np.isfinite(front), front - back, 0), 0)
+    s = c.sum() * b / 200
+    if s <= 0:
+        raise ValueError("The model has no area seen from above")
+    mac = (c ** 2).sum() * b / 200 / s
+    x = ((np.where(c > 0, front, 0) - .25 * c) * c).sum() / c.sum()
+    return float(s), float(b), float(mac), np.array([x, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2])
+
+
+def prepare(V, F, want=2400, centre=None):
+    """The model made ready for the wind."""
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    why = closed(V, F)
+    if why:
+        raise ValueError(why)
+    if (np.cross(V[F[:, 0]], V[F[:, 1]]) * V[F[:, 2]]).sum() < 0:
+        F = F[:, ::-1]
+    s, b, mac, ref = reference(V, F)
+    Q, T, group, tails, front, base, note = grid(V, F, want)
+    c, n, a = geometry(Q, T)
+    # leading edges: sharp where the faces of the model itself meet at less than 60 degrees there
+    E = edges_of(V, F)
+    m = geometry(V, F)[1]
+    fold = E[(m[E[:, 2]] * m[E[:, 3]]).sum(1) < -.5]
+    p, q = V[fold[:, 0]], V[fold[:, 1]]
+    L = np.linalg.norm(q - p, axis=1)
+    w = np.linspace(0, 1, 60)[None, :, None]
+    line = (p[:, None] * (1 - w) + q[:, None] * w).reshape(-1, 3)
+    mid = (Q[front[:, 0]] + Q[front[:, 1]]) / 2
+    if len(line):
+        from scipy.spatial import cKDTree
+        sharp = cKDTree(line).query(mid)[0] < .01 * mac + np.repeat(L, 1).max() / 60
+    else:
+        sharp = np.zeros(len(mid), bool)
+    d = Q[front[:, 1]] - Q[front[:, 0]]
+    lean = np.degrees(np.arctan2(np.abs(d[:, 0]), np.abs(d[:, 1])))
+    body = Body(Q, T, nearest_face(V, F, c, n), tails, front[sharp], lean[sharp], s, b, mac,
+                ref if centre is None else np.asarray(centre, float), float(geometry(V, F)[2].sum()), group, (V, F), base, note)
+    up = np.abs(m[:, 1]) > .8
+    side, seen = geometry(V, F)[2][up] @ np.abs(m[up, 1]), a @ np.abs(n[:, 1])
+    if side > 1.25 * seen + .02 * s:
+        note.append("Upright fins or side walls are partly left out by the quick method. Use the detailed method for sideslip")
+    if not len(tails):
+        note.append("No sharp trailing edge was found, so this method gives no lift. Use the detailed method")
+    return body
+
+
+# ---------------------------------------------------------------- panels
+
+def _influence(V, F, X, group, source=True, block=400):
+    """Potential at X, over 4 pi, from panels of unit doublet and unit source strength. group: the panel of each face."""
+    import scipy.sparse as sp
+    P = V[F]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    n /= np.linalg.norm(n, axis=1)[:, None]
+    e = np.roll(P, -1, 1) - P
+    L = np.linalg.norm(e, axis=2)
+    out = np.cross(e, n[:, None]) / np.maximum(L, 1e-300)[..., None]          # in the face, away from it
+    join = sp.csr_matrix((np.ones(len(F)), (np.arange(len(F)), group)))
+    D, S = np.empty((len(X), join.shape[1])), np.empty((len(X), join.shape[1])) if source else None
+    for s in range(0, len(X), block):
+        r = P[None] - X[s:s + block, None, None]
+        R = np.sqrt((r ** 2).sum(-1))
+        a, b, c = r[:, :, 0], r[:, :, 1], r[:, :, 2]
+        top = (a * np.cross(b, c)).sum(-1)
+        low = R.prod(-1) + (a * b).sum(-1) * R[..., 2] + (b * c).sum(-1) * R[..., 0] + (a * c).sum(-1) * R[..., 1]
+        om = 2 * np.arctan2(top, low)                            # solid angle, positive seen from inside
+        D[s:s + block] = om @ join
+        if source:
+            R2 = np.roll(R, -1, 2)
+            Q = np.log((R + R2 + L) / np.maximum(R + R2 - L, 1e-300))
+            S[s:s + block] = (((r * out[None]).sum(-1) * Q).sum(-1) - (a * n[None]).sum(-1) * om) @ join
+    return D / (4 * np.pi), S / (4 * np.pi) if source else None
+
+
+def turned(n, axis, deg):
+    a, k = np.radians(deg), np.asarray(axis, float) / np.linalg.norm(axis)
+    return n * np.cos(a) + np.cross(k, n) * np.sin(a) + np.outer(n @ k, k) * (1 - np.cos(a))
+
+
+@dataclass
+class Control:
+    """A movable piece of a trailing edge: the last part of the chord between two places along the span (shares of half the span)."""
+    name: str = "Flap"
+    inner: float = .5
+    outer: float = .9
+    chord: float = .25
+    angle: float = 0.0                 # degrees, trailing edge down
+    opposite: bool = False             # the other side moves the other way
+    limit: float = 25.0
+    trim: bool = True                  # may be used to hold the nose
+
+
+def control_faces(body, k):
+    """(faces, +1 or -1 per face for the way they turn)."""
+    c, _, _ = geometry(body.V, body.F)
+    if not len(body.tails):
+        return np.zeros(0, int), np.zeros(0)
+    mid = body.V[body.tails[:, :2]].mean(1)
+    y0 = body.centre[1]
+    y = np.abs(c[:, 1] - y0) / (body.span / 2)
+    tail = mid[np.argmin(np.abs(c[:, None, 1] - mid[None, :, 1]) + 1e-3 * np.abs(c[:, None, 2] - mid[None, :, 2]), axis=1)]
+    local = _chords(body, c[:, 1])
+    on = (y >= k.inner) & (y <= k.outer) & (c[:, 0] < tail[:, 0] + k.chord * local)
+    f = np.flatnonzero(on)
+    return f, np.where(k.opposite & (c[f, 1] < y0), -1.0, 1.0)
+
+
+def _chords(body, y):
+    """Chord seen from above at places along the span."""
+    g = np.linspace(body.V[:, 1].min(), body.V[:, 1].max(), 41)
+    c = np.zeros(40)
+    P = body.V[body.F]
+    lo, hi = P[..., 1].min(1), P[..., 1].max(1)
+    for i in range(40):
+        on = (hi >= g[i]) & (lo <= g[i + 1])
+        if on.any():
+            c[i] = np.ptp(P[on][..., 0])
+    return np.interp(y, (g[1:] + g[:-1]) / 2, c)
+
+
+@dataclass
+class Result:
+    alpha: float
+    beta: float
+    mach: float
+    cp: np.ndarray                     # per face of the body
+    flow: np.ndarray                   # air velocity at each face over the wind speed
+    force: np.ndarray                  # total force over (dynamic pressure x area), body axes
+    moment: np.ndarray                 # about the body's centre, over (dynamic pressure x area x chord), body axes
+    parts: dict                        # drag by cause
+    lift: float
+    drag: float
+    side: float
+    pitch: float                       # positive nose up, over the chord
+    roll: float                        # positive right wing down, over the span
+    yaw: float                         # positive nose right, over the span
+    vortex: float = 0.0
+    method: str = "Quick"
+    note: list = field(default_factory=list)
+
+
+def finish(body, alpha, beta, mach, cp, flow, F, M, parts, vortex=0.0, method="Quick", note=()):
+    ax = wind_axes(alpha, beta)
+    d, s, l = ax @ F
+    return Result(alpha, beta, mach, cp, flow, F, M, parts, float(l), float(d), float(s), float(-M[1]), float(M[0] * body.chord / body.span),
+                  float(-M[2] * body.chord / body.span), vortex, method, list(note))
+
+
+def isentropic(v2, mach):
+    """Pressure coefficient from the local speed squared over the wind's."""
+    if mach < .01:
+        return 1 - v2
+    g = GAMMA
+    t = np.maximum(1 + (g - 1) / 2 * mach ** 2 * (1 - v2), .02)
+    return 2 / (g * mach ** 2) * (t ** (g / (g - 1)) - 1)
+
+
+def skin(re, mach=0.0, rough=0.0):
+    """Mean friction coefficient of turbulent air over a flat plate (Prandtl and Schlichting, corrected for speed)."""
+    return .455 / np.log10(np.maximum(re, 1e4)) ** 2.58 / (1 + .144 * mach ** 2) ** .65
+
+
+BASE = -.2                             # pressure behind blunt areas below the speed of sound. An estimate
+STEEP = .5                             # faces turned more than 30 degrees away from the wind are taken as separated
+
+
+def extra_drag(body, alpha, beta, mach, re, cp):
+    """Friction and blunt-area drag by formula, as two forces over (dynamic pressure x area), and the pressure they leave."""
+    c, n, a = geometry(body.V, body.F)
+    d = wind_vector(alpha, beta)
+    t = d - n * (n @ d)[:, None]
+    speed = np.clip(1 - cp, 0, 3)
+    gone = n @ d > STEEP
+    f = (skin(re, mach) * np.where(gone, 0, speed) * a / body.area)[:, None] * t
+    low = BASE if mach < 1 else max(-1 / (GAMMA / 2 * mach ** 2) * .6, BASE)
+    less = np.where(gone, np.minimum(low - cp, 0), 0)
+    b = -(less * a / body.area)[:, None] * n
+    return f, b, np.where(gone, np.minimum(cp, low), cp)
+
+
+class Quick:
+    """The panel method for one body at one speed. Angles and controls can then be changed cheaply."""
+
+    def __init__(self, body: Body, mach=0.0, progress=None, stop=None):
+        from scipy.linalg import lu_factor
+        if mach > QUICK_MACH + 1e-9:
+            raise ValueError("The quick method stops at Mach 0.7, because it cannot show shock waves. Use the detailed method")
+        self.body, self.mach, self.beta = body, float(mach), float(np.sqrt(1 - mach ** 2))
+        self.fc, self.fn, self.fa = geometry(body.V, body.F)
+        self.group = g = body.group                               # faces are drawn; panels, one or two faces each, are solved
+        m = int(g.max()) + 1
+        self.a = np.bincount(g, self.fa, m)
+        self.c = np.stack([np.bincount(g, self.fc[:, k] * self.fa, m) for k in range(3)], 1) / self.a[:, None]
+        self.n = np.stack([np.bincount(g, self.fn[:, k] * self.fa, m) for k in range(3)], 1)
+        self.n /= np.maximum(np.linalg.norm(self.n, axis=1), 1e-300)[:, None]
+        self.tails = np.c_[body.tails[:, :2], g[body.tails[:, 2:]].reshape(-1, 2)]
+        squeeze = np.array([1 / self.beta, 1, 1])
+        V = body.V * squeeze
+        X = self.c * squeeze - 1e-6 * np.sqrt(self.a)[:, None] * self.n          # just inside
+        self.k = np.sqrt((self.n ** 2 * [self.beta ** 2, 1, 1]).sum(1))
+        A, self.S = _influence(V, body.F, X, g)
+        np.fill_diagonal(A, .5)                                   # a slightly twisted panel can leave its middle outside
+        if stop and stop():
+            raise Stopped
+        if len(body.tails):
+            p, q = V[body.tails[:, 0]], V[body.tails[:, 1]]
+            back = np.array([-60 * max(body.chord, body.span), 0, 0])
+            k = len(p)
+            i = np.arange(k)
+            T = np.concatenate([np.c_[i, i + k, i + 3 * k], np.c_[i, i + 3 * k, i + 2 * k]])
+            up = np.cross(q - p, back)[:, 2]
+            T = np.where(np.tile(up < 0, 2)[:, None], T[:, ::-1], T)             # facing up
+            self.W = _influence(np.concatenate([p, q, p + back, q + back]), T, X, np.tile(i, 2), False)[0]
+            np.add.at(A.T, self.tails[:, 2], self.W.T)
+            np.add.at(A.T, self.tails[:, 3], -self.W.T)
+        self.lu = lu_factor(A, check_finite=False)
+        self._fit()
+        if progress:
+            progress(1.0)
+
+    def _fit(self):
+        """Weights that turn the potential of neighbouring panels into the speed along each one."""
+        import scipy.sparse as sp
+        m, E = len(self.a), edges_of(self.body.V, self.body.F)
+        E = self.group[E[:, 2:]]
+        E = E[(E[:, 0] != E[:, 1]) & ((self.n[E[:, 0]] * self.n[E[:, 1]]).sum(1) > np.cos(np.radians(50)))]
+        N = sp.csr_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), (m, m))
+        N = ((N + N @ N) > 0).tocsr()
+        rows, cols, vals = [], [], []
+        for i in range(m):
+            j = N.indices[N.indptr[i]:N.indptr[i + 1]]
+            j = j[(j != i) & (self.n[j] @ self.n[i] > .3)]
+            if len(j) < 2:
+                continue
+            r = self.c[j] - self.c[i]
+            d = np.linalg.norm(r, axis=1)
+            t = r - np.outer(r @ self.n[i], self.n[i])
+            t *= (d / np.maximum(np.linalg.norm(t, axis=1), 1e-12))[:, None]      # laid flat, keeping its length
+            u = np.cross(self.n[i], [1, 0, 0] if abs(self.n[i][0]) < .8 else [0, 1, 0])
+            u /= np.linalg.norm(u)
+            B = np.stack([u, np.cross(self.n[i], u)])
+            w = 1 / np.maximum(d, 1e-12)
+            rows.append(np.repeat(i, len(j)))
+            cols.append(j)
+            vals.append(B.T @ np.linalg.pinv((t @ B.T) * w[:, None], rcond=.05) * w)
+        r, c, v = np.concatenate(rows), np.concatenate(cols), np.concatenate(vals, 1)
+        self.grad = [sp.csr_matrix((v[k], (r, c)), (m, m)) for k in range(3)]
+        self.grad = [g - sp.diags(np.asarray(g.sum(1)).ravel()) for g in self.grad]
+
+    def potential(self, U, controls=()):
+        """(potential added by the body on each panel, its jump at each trailing edge)."""
+        from scipy.linalg import lu_solve
+        n, t = self.n, self.tails
+        if any(k.angle for k in controls):
+            n = n.copy()
+            for k in controls:
+                f, way = control_faces(self.body, k)
+                f, i = np.unique(self.group[f], return_index=True)
+                for s in (-1.0, 1.0):                             # trailing edge down turns about the left axis
+                    q = f[way[i] == s]
+                    n[q] = turned(n[q], [0, 1, 0], -s * k.angle)
+        rhs = self.S @ ((n @ U) / self.k)
+        if not len(t):
+            return lu_solve(self.lu, rhs, check_finite=False), np.zeros(0)
+        step = (self.c[t[:, 2]] - self.c[t[:, 3]]) @ U
+        phi = lu_solve(self.lu, rhs - self.W @ step, check_finite=False)
+        return phi, phi[t[:, 2]] - phi[t[:, 3]] + step
+
+    def along(self, U, phi):
+        """Air velocity along each panel."""
+        v = U + np.stack([g @ phi for g in self.grad], 1)
+        return v - self.n * (v * self.n).sum(1)[:, None]
+
+    def run(self, alpha, beta=0.0, controls=(), re=1e7, vortex=True):
+        b, U = self.body, wind_vector(alpha, beta)
+        phi, gam = self.potential(U, controls)
+        v = self.along(U, phi)
+        v2 = (v ** 2).sum(1)
+        cp = isentropic(v2, self.mach)
+        cp, v, note = cp[self.group], v[self.group], list(b.note)
+        low = (2 / (GAMMA + 1) * (1 + (GAMMA - 1) / 2 * self.mach ** 2)) ** (GAMMA / (GAMMA - 1))
+        if self.mach > .05:
+            fast = cp < 2 / (GAMMA * self.mach ** 2) * (low - 1)
+            if self.fa[fast].sum() > .005 * self.fa.sum():
+                note.append("Air over part of the surface passes the speed of sound. Shock waves are likely there, so use the detailed method")
+        f, blunt, cp2 = extra_drag(b, alpha, beta, self.mach, re, cp)
+        pressure = -(cp * self.fa / b.area)[:, None] * self.fn
+        ax = wind_axes(alpha, beta)
+        P = pressure.sum(0)
+        induced = self._wake_drag(gam)
+        tail = -BASE * b.base / b.area * ax[0]                    # the flat end of a blunt tail, closed over by the grid
+        F = P + (induced - P @ ax[0]) * ax[0] + f.sum(0) + blunt.sum(0) + tail          # drag from the wake is steadier than from pressure
+        r = self.fc - b.centre
+        M = np.cross(r, pressure + f + blunt).sum(0) / b.chord
+        parts = dict(lift=float(induced), friction=float(f.sum(0) @ ax[0]), blunt=float((blunt.sum(0) + tail) @ ax[0]), shock=0.0)
+        extra = 0.0
+        if vortex:
+            extra, dF, dM = self._vortex(alpha, beta, controls, P @ ax[2], induced)
+            F, M = F + dF, M + dM
+            parts["lift"] += float(dF @ ax[0])
+        return finish(b, alpha, beta, self.mach, cp2, v, F, M, parts, extra, "Quick", note)
+
+    def _wake_drag(self, gam):
+        """Drag left in the wake far behind (Trefftz plane), over (dynamic pressure x area)."""
+        b = self.body
+        if not len(gam):
+            return 0.0
+        p, q = b.V[b.tails[:, 0]][:, 1:], b.V[b.tails[:, 1]][:, 1:]
+        flip = (q - p)[:, 0] < 0
+        p, q = np.where(flip[:, None], q, p), np.where(flip[:, None], p, q)
+        m = (p + q) / 2
+        t = q - p
+        nn = np.stack([-t[:, 1], t[:, 0]], 1)                     # strip length times its normal
+        w = np.zeros_like(m)
+        for e, s in ((p, 1.0), (q, -1.0)):
+            r = m[:, None] - e[None]
+            w += s * (gam[None, :, None] * np.stack([-r[..., 1], r[..., 0]], -1) / np.maximum((r ** 2).sum(-1), 1e-18)[..., None]).sum(1)
+        return float((gam * (w * nn).sum(1)).sum() / (2 * np.pi) / b.area)
+
+    def constants(self):
+        """(Kp, Ki): lift slope per radian, and drag due to lift over lift squared."""
+        if not hasattr(self, "_k"):
+            L, D = [], []
+            for a in (0.0, 3.0):
+                phi, gam = self.potential(wind_vector(a))
+                P = -(isentropic((self.along(wind_vector(a), phi) ** 2).sum(1), self.mach) * self.a / self.body.area) @ self.n
+                L.append(P @ wind_axes(a)[2])
+                D.append(gam)
+            kp = (L[1] - L[0]) / np.radians(3)
+            ki = self._wake_drag(D[1] - D[0]) / max((L[1] - L[0]) ** 2, 1e-12)
+            self._k = float(kp), float(ki), float(-L[0] / kp) if kp else 0.0
+        return self._k
+
+    def _vortex(self, alpha, beta, controls, lift, induced):
+        """Lift of vortices over sharp, swept leading edges by the suction analogy (Polhamus 1966, equations 5 to 15)."""
+        s, sweep, at = self.body.sharp()
+        if not s:
+            return 0.0, np.zeros(3), np.zeros(3)
+        b = self.body
+        kp, ki, a0 = self.constants()
+        a = np.radians(alpha) - a0
+        kv = max(kp - kp ** 2 * ki, 0) / np.cos(sweep)
+        pot = kp * np.sin(a) * np.cos(a) ** 2
+        vor = kv * np.cos(a) * np.sin(a) * abs(np.sin(a))
+        ax = wind_axes(alpha, beta)
+        attached = kp * np.sin(a) * np.cos(a)
+        dl = s * (pot - attached + vor)
+        want = s * (pot + vor) * np.tan(a)                        # without suction the force is square to the wing
+        dF = dl * ax[2] + (want - s * induced) * ax[0]
+        arm = at - b.centre
+        return float(s * vor), dF, np.cross(arm, s * vor * ax[2]) / b.chord
+
+
+def reynolds(air: Air, mach, length):
+    return air.rho * mach * air.a * length / air.mu
+
+
+def sweep(body, alphas, mach, height=0.0, beta=0.0, controls=(), progress=None, stop=None, tool=None):
+    """Results against angle of attack with the quick method."""
+    q = tool or Quick(body, mach)
+    re = max(reynolds(atmosphere(height), max(mach, .01), body.chord), 1e4)
+    out = []
+    for i, a in enumerate(alphas):
+        if stop and stop():
+            raise Stopped
+        out.append(q.run(a, beta, controls, re))
+        if progress:
+            progress((i + 1) / len(alphas))
+    return out
