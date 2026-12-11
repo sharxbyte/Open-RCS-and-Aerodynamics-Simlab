@@ -16,7 +16,7 @@ import trimesh
 from . import cad
 from .grid import Grid
 from .materials import AIR, PEC
-from .model import Model, _parent_faces, _pieces, face_geometry, refine, reflect, solid_of, whole_parts
+from .model import Model, _parent_faces, _pieces, enclosed, face_geometry, refine, reflect, solid_of, whole_parts
 from .model import scaled as scaled_body
 from .stack import Layer, Stack
 
@@ -487,6 +487,13 @@ def body_of(m: Model):
         d, j = cKDTree(b.V).query(m.V[m.locked])
         locked[j[d < 1e-6 * m.size()]] = True
     return replace(b, face_stack=m.face_stack[i], face_dir=m.face_dir[i], locked=locked, stacks=list(m.stacks), mirror=m.mirror, name=m.name, air=m.air)
+
+
+def outside(m: Model):
+    """The body as the wind meets it: without its openings, and without parts that sit inside a closed shell."""
+    b = body_of(m) if m.features else m
+    e = enclosed(b)
+    return b.edited(F=b.F[~e], face_stack=b.face_stack[~e], face_dir=b.face_dir[~e]) if e.any() else b
 
 
 def painted(m: Model):

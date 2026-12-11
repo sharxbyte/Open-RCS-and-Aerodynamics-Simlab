@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .simulate import Cancelled as Stopped
+from .const import Cancelled as Stopped
 
 QUICK_MACH = .7
 PANELS = {"Quick": 1200, "Normal": 2400, "Fine": 5000}
@@ -79,6 +79,9 @@ class Body:
     skin: tuple = ()                   # the model as it came, (V, F)
     base: float = 0.0                  # area of blunt tails, m2
     note: list = field(default_factory=list)
+    rough: object = 0.0                # m, sand-grain height of the surface, one value or one per face
+    wall: object = None                # K, skin temperature likewise; None = as warm as the air makes it
+    air_t: float = 220.0               # K
 
     def sharp(self):
         """(share of the span whose leading edge is sharp and swept by more than 45 degrees, its mean sweep in radians, its middle)."""
@@ -441,9 +444,27 @@ def isentropic(v2, mach):
     return 2 / (g * mach ** 2) * (t ** (g / (g - 1)) - 1)
 
 
-def skin(re, mach=0.0, rough=0.0):
-    """Mean friction coefficient of turbulent air over a flat plate (Prandtl and Schlichting, corrected for speed)."""
-    return .455 / np.log10(np.maximum(re, 1e4)) ** 2.58 / (1 + .144 * mach ** 2) ** .65
+RECOVERY = .71 ** (1 / 3)             # share of the speed's warmth that turbulent air gives a wall
+
+
+def skin(re, mach=0.0, rough=0.0, wall=None, air_t=220.0, local=False):
+    """Friction coefficient of turbulent air over a flat plate, mean over its length, or at its end with local.
+
+    Prandtl and Schlichting for smooth walls and the fully rough formula for grains of height rough (over the length); the
+    larger governs. Both are read at Eckert's reference temperature. wall: its temperature in K; None is a wall that has
+    warmed until it takes no more heat. air_t: air temperature in K.
+    """
+    gain = RECOVERY * (GAMMA - 1) / 2 * np.asarray(mach, float) ** 2
+    ratio = 1 + gain if wall is None else np.asarray(wall, float) / air_t
+    t = np.maximum(.5 * (ratio + 1) + .22 * gain, .3)                              # reference temperature over air temperature
+    thick = t ** 1.5 * (air_t + 110.4) / (t * air_t + 110.4)                       # viscosity there over that of the air
+    re = np.maximum(np.asarray(re, float) / (t * thick), 1e4)
+    grain = np.log10(1 / np.clip(rough, 1e-12, 1e-2))
+    if local:
+        smooth, coarse = (2 * np.log10(re) - .65) ** -2.3, (2.87 + 1.58 * grain) ** -2.5
+    else:
+        smooth, coarse = .455 / np.log10(re) ** 2.58, (1.89 + 1.62 * grain) ** -2.5
+    return np.maximum(smooth, coarse) / t
 
 
 BASE = -.2                             # pressure behind blunt areas below the speed of sound. An estimate
@@ -457,11 +478,35 @@ def extra_drag(body, alpha, beta, mach, re, cp):
     t = d - n * (n @ d)[:, None]
     speed = np.clip(1 - cp, 0, 3)
     gone = n @ d > STEEP
-    f = (skin(re, mach) * np.where(gone, 0, speed) * a / body.area)[:, None] * t
+    f = (skin(re, mach, np.asarray(body.rough) / body.chord, body.wall, body.air_t) * np.where(gone, 0, speed) * a / body.area)[:, None] * t
     low = BASE if mach < 1 else max(-1 / (GAMMA / 2 * mach ** 2) * .6, BASE)
     less = np.where(gone, np.minimum(low - cp, 0), 0)
     b = -(less * a / body.area)[:, None] * n
     return f, b, np.where(gone, np.minimum(cp, low), cp)
+
+
+def lift_kept(body, re, mach):
+    """Share of the attached lift left once friction is counted, and a sentence that says so."""
+    from . import section
+    none = "Lift lost to friction is not counted: "
+    if not np.isfinite(re):
+        return 1.0, none + "the air was given no friction"
+    if not len(body.tails):
+        return 1.0, none + "the model has no sharp trailing edge"
+    if body.sharp()[0] > .7:
+        return 1.0, none + "vortices over sharp, swept edges carry much of the lift here"
+    try:
+        P, chord, _ = section.cut(*body.skin, body.centre[1] + .25 * body.span)
+        small = section._zero(P) + np.array([1.5, 2.0, 2.5])       # further up, pressure and friction do not always settle
+        k = float(np.median([r["cl"] / r["cl_smooth"] for r in section.analyse(P, small, max(re * chord / body.chord, 2e5), min(mach, .6), True)]))
+    except (ValueError, ZeroDivisionError, np.linalg.LinAlgError):
+        return 1.0, none + "no wing section could be cut from the model"
+    if not .6 < k <= 1.02:
+        return 1.0, none + "the wing section could not be calculated with friction"
+    long = body.span ** 2 / body.area
+    k = min(k, 1.0)
+    k = k * (1 + 2 / long) / (1 + 2 * k / long)                   # a short wing feels a weaker section less (lifting line)
+    return float(k), f"Friction takes away {100 * (1 - k):.0f}% of the lift, from the wing section at a quarter of the span"
 
 
 class Quick:
@@ -472,6 +517,7 @@ class Quick:
         if mach > QUICK_MACH + 1e-9:
             raise ValueError("The quick method stops at Mach 0.7, because it cannot show shock waves. Use the detailed method")
         self.body, self.mach, self.beta = body, float(mach), float(np.sqrt(1 - mach ** 2))
+        self._kept = {}
         self.fc, self.fn, self.fa = geometry(body.V, body.F)
         self.group = g = body.group                               # faces are drawn; panels, one or two faces each, are solved
         m = int(g.max()) + 1
@@ -572,8 +618,11 @@ class Quick:
         f, blunt, cp2 = extra_drag(b, alpha, beta, self.mach, re, cp)
         pressure = -(cp * self.fa / b.area)[:, None] * self.fn
         ax = wind_axes(alpha, beta)
+        keep, why = self.kept(re)                                 # friction thickens the air near the skin, and some lift is lost
+        pressure = pressure - ((1 - keep) * pressure @ ax[2])[:, None] * ax[2]
         P = pressure.sum(0)
-        induced = self._wake_drag(gam)
+        induced = self._wake_drag(gam) * keep ** 2
+        note.append(why)
         tail = -BASE * b.base / b.area * ax[0]                    # the flat end of a blunt tail, closed over by the grid
         F = P + (induced - P @ ax[0]) * ax[0] + f.sum(0) + blunt.sum(0) + tail          # drag from the wake is steadier than from pressure
         r = self.fc - b.centre
@@ -585,6 +634,13 @@ class Quick:
             F, M = F + dF, M + dM
             parts["lift"] += float(dF @ ax[0])
         return finish(b, alpha, beta, self.mach, cp2, v, F, M, parts, extra, "Quick", note)
+
+    def kept(self, re):
+        """(share of the lift that is left with friction, how it was found). From the wing section at a quarter of the span."""
+        key = round(float(np.log10(re)), 2)
+        if key not in self._kept:
+            self._kept[key] = lift_kept(self.body, re, self.mach)
+        return self._kept[key]
 
     def _wake_drag(self, gam):
         """Drag left in the wake far behind (Trefftz plane), over (dynamic pressure x area)."""

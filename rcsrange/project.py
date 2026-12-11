@@ -16,11 +16,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cad, gpu, openings
+from . import cad, defence, gpu, openings
 from .const import C0, DEFAULT_RADAR_HZ, DEFAULT_SONAR_HZ, data_dir
 from .grid import Grid
 from .materials import AIR, PEC, Material, library
-from .model import Model, _pieces, _resolid, make_shape, new_shape
+from .model import Model, _pieces, _resolid, enclosed, make_shape, new_shape
 from .ocean import speed_at
 from .physics import SEAWATER_DENSITY
 from .stack import Layer, Stack
@@ -47,7 +47,7 @@ def preset(name):
 
 @dataclass
 class Item:
-    """Anything placed on the range: object, radar, sonar or receiver."""
+    """Anything placed on the range: object, radar, sonar, receiver or defence."""
     id: int
     name: str
     kind: str
@@ -72,6 +72,9 @@ class Item:
     noise: float = 0.0                      # receiver: noise above the emitter's own receiver, dB
     rx_pol: str = "same"                    # receiver: same, V, H
     spin: dict = field(default_factory=lambda: dict(axis="none", rpm=0.0))      # none, yaw, pitch, roll
+    system: str | None = None               # air defence that answers an alert, see defence.py
+    reach: float | None = None              # its range in m, when typed
+    mission: str | None = None              # object: the flight its height and speed were taken from
 
     def emitter(self):
         return self.kind in ("radar", "sonar")
@@ -140,7 +143,7 @@ class Project:
     items: list[Item] = field(default_factory=list)
     models: list[Model] = field(default_factory=list)
     materials: dict[str, Material] = field(default_factory=dict)
-    calc: dict = field(default_factory=lambda: dict(edges=True, bounces=True, gpu=True))
+    calc: dict = field(default_factory=lambda: dict(edges=True, bounces=True, gpu=True, heat=True))
     sim: dict = field(default_factory=lambda: dict(duration=120.0, samples=181))
     view: dict = field(default_factory=dict)
     results: dict = field(default_factory=dict)        # "sim" and "report", with the scene's fingerprint
@@ -173,8 +176,8 @@ class Project:
         return float(speed_at(self.site, depth))
 
     def extent(self):
-        """Half-width of the grid in metres: the longest range limit in use."""
-        lim = [i.limit for i in self.emitters()]
+        """Half-width of the grid in metres: the furthest edge of a detection range."""
+        lim = [i.limit + float(np.abs(i.pos[:2]).max()) for i in self.emitters()]      # so that the whole ring lies on it
         reach = max(lim) if lim else max(p["limit"] for p in presets() if p["kind"] == "radar")
         far = max([float(np.abs(i.pos[:2]).max()) for i in self.items] + [0.0])
         return max(reach, far)
@@ -188,15 +191,17 @@ class Project:
     # ------------------------------------------------------------ adding things
     def add_item(self, kind, x=0.0, y=0.0, preset_name=None, model=None, name=None):
         n = 1 + sum(i.kind == kind for i in self.items)
-        label = dict(object="Object", radar="Radar", sonar="Sonar", receiver="Receiver")[kind]
+        label = dict(object="Object", radar="Radar", sonar="Sonar", receiver="Receiver", defence="Defence")[kind]
         ground = float(self.site.surface(x, y))
-        z = ground + dict(object=100.0, radar=15.0, sonar=0.0, receiver=15.0)[kind]
+        z = ground + dict(object=100.0, radar=15.0, sonar=0.0, receiver=15.0, defence=2.0)[kind]
         it = Item(self.new_id(), name or f"{label} {n}", kind, [float(x), float(y), z], model=model)
         if kind == "sonar":
             it.pos[2] = -min(5.0, self.site.depth / 2)
             it.freq, it.aim = DEFAULT_SONAR_HZ, "track"
-        if kind == "receiver":
+        if kind in ("receiver", "defence"):
             it.aim = "track"
+        if kind != "object" and kind != "sonar":
+            it.system = defence.first("shoulder") if kind == "defence" else defence.RADAR_SYSTEM
         if it.emitter():
             ps = [p for p in presets() if p["kind"] == kind]
             apply_preset(it, preset_name or (ps[1] if kind == "radar" else ps[3])["name"])
@@ -243,7 +248,9 @@ class Project:
             d = dict(id=o.id, name=o.name, recipe=o.recipe, mirror=list(o.mirror) if o.mirror else None)
             if features:
                 d["features"] = [{a: b for a, b in f.items() if a not in ("jet", "recovery")} for f in features] if for_hash else features
-            if air and not for_hash:                       # mass and controls do not change an echo
+            if air and for_hash:                           # mass and controls do not change an echo, but what decides the skin's warmth does
+                air = {a: b for a, b in air.items() if a in ("skin", "skin_thick", "warmer") and b and (a == "warmer" or air.get("skin"))}
+            if air:
                 d["air"] = air
             if o.recipe is None and not o.cad:
                 d["V"], d["F"] = put(k + "_V", o.V), put(k + "_F", o.F)
@@ -274,6 +281,9 @@ class Project:
                     q["fixed_db"] = s.fixed_db
                 if s.preset:
                     q["preset"], q["preset_scale"] = s.preset, s.preset_scale
+                for n in ("rough", "bond", "glue"):
+                    if getattr(s, n) is not None:
+                        q[n] = getattr(s, n)
                 if s.grid is not None:
                     q["grid"] = s.grid.to_dict()
                 for j, l in enumerate(s.layers):
@@ -344,7 +354,7 @@ class Project:
                             y[n] = A[y[n]]
                     ls.append(Layer(**y))
                 stacks.append(Stack(q["name"], q["base"], ls, q["tile"], q["direction"], q["fade"], q.get("method"), q.get("fixed_db"),
-                                    Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0)))
+                                    Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0), q.get("rough"), q.get("bond"), q.get("glue")))
             models.append(replace(openings.build(_load_model(d, get, stacks, A), d.get("features")), air=d.get("air")))
         res = {k: _join(v, A) for k, v in meta.get("results", {}).items()}
         mats = {m["name"]: Material.from_dict(m) for m in meta["materials"]}
@@ -446,6 +456,31 @@ def under_water(p: Project, model_id):
     return next((i.name for i in p.items if i.kind == "object" and i.model == model_id and p.site.has_water() and i.pos[2] < 0), None)
 
 
+def leaks(p: Project, m: Model):
+    """[(stack, outermost material, its water rating)] for every surface in contact with the water that is not rated waterproof."""
+    out, lib = [], p.mats()
+    for i in np.unique(m.face_stack[~enclosed(m)]):
+        s = m.stacks[i]
+        if s.special():                                # a typed echo or a metal grid, not a material
+            continue
+        top = next((l for l in reversed(s.layers) if not l.sheet_ohm and l.material != AIR), None)
+        name = top.material if top else s.base
+        r = lib[name].water if name in lib else "not rated"
+        if name != AIR and r != "waterproof":
+            out.append((s.name, name, r))
+    return out
+
+
+def need_waterproof(p: Project, *models):
+    """Sonar is not calculated for a body that would soak: raise ValueError and say what to change."""
+    for m in models:
+        bad = leaks(p, m)
+        if bad:
+            raise ValueError(f"Sonar was not run, because the outside of {m.name} is not waterproof: "
+                             + "; ".join(f"“{s}” ends in {n} ({r})" for s, n, r in bad) + ". Add a waterproof outer layer"
+                             + (", or set “In water” for your own material" if any(n in p.materials for _, n, _ in bad) else ""))
+
+
 def water_problems(p: Project):
     """Objects under water whose surface is not waterproof, or whose layers would be crushed."""
     out, lib = [], p.mats()
@@ -461,12 +496,8 @@ def water_problems(p: Project):
                 if c and deep > c:
                     out.append(f"{it.name} is {-it.pos[2]:.0f} m deep, where the pressure is {deep / 1e6:.3g} MPa. "
                                f"{l.material} crushes at {c / 1e6:.3g} MPa")
-            top = next((l for l in reversed(s.layers) if not l.sheet_ohm and l.material != AIR), None)
-            name = top.material if top else s.base
-            r = lib[name].water if name in lib else "not rated"
-            if name != AIR and r != "waterproof":
-                out.append(f"{it.name} is under water, but the outside of “{s.name}” is {name} ({r}). "
-                           "Add a waterproof outer layer")
+        out += [f"{it.name} is under water, but the outside of “{s}” is {name} ({r}). Sonar will not run until it has a waterproof outer layer"
+                for s, name, r in leaks(p, m)]
     return out
 
 
@@ -484,4 +515,4 @@ def demo():
     return p
 
 
-__all__ = ["Project", "Item", "Site", "Stack", "Layer", "presets", "preset", "apply_preset", "water_problems", "under_water", "demo", "PEC"]
+__all__ = ["Project", "Item", "Site", "Stack", "Layer", "presets", "preset", "apply_preset", "water_problems", "leaks", "need_waterproof", "under_water", "demo", "PEC"]

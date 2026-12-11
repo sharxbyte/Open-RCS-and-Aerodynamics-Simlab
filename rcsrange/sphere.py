@@ -97,11 +97,13 @@ class Echo:
                 x, more = self.card.bounces(k, u, u, np.inf, np.inf, self.pol, self.pol, self.water, 240_000)
                 out[j] += x
                 w += more
-        if m.features and not self.water:
+        more = 0.0
+        if not self.water:
             r = np.full(len(d), np.inf)
-            out += rcs._past_grids(b, self.f, d, d, r, r, self.pol, self.pol, self.kw["mats"], self.kw["edges"], self.kw["bounces"], m.stacks, True, w)
+            x, more = rcs.past_covers(b, self.f, d, d, r, r, self.pol, self.pol, self.kw["mats"], self.kw["edges"], self.kw["bounces"], m.stacks, True, w, 20_000)
+            out += x
         self.notes |= set(w)
-        return 4 * np.pi * np.abs(out) ** 2
+        return 4 * np.pi * np.abs(out) ** 2 + more
 
 
 def _seeds(body):

@@ -40,22 +40,38 @@ Hold the pointer over a control to see what it does.
 
 - Choose land, sea, or both. Shape the ground with the brushes, import a map, or fetch one by latitude and longitude.
 - **Water** takes one temperature and salinity, or a list of depths. Turn on **Follow bent sound paths and echoes** to let sound bend and return from the surface and seabed. The loss at each seabed echo is a figure you choose.
-- **Weather** adds losses from air, humidity and rain to radar. Below 1 GHz rain is ignored.
+- **Weather** adds losses from air, humidity, rain, fog and cloud to radar. Below 1 GHz rain is ignored. Fog and cloud also shorten the range of weapons that must see the aircraft: heat seekers, cameras and lasers.
 - **Radar reflection** adds the second path that bounces off the ground or sea, which can strengthen or cancel the echo.
 
 **Objects** holds everything on the range.
 
-- Add an object, radar, sonar or receiver, then click on the grid to place it.
+- Add an object, radar, sonar, receiver or defence, then click on the grid to place it.
 - An object can stay still, move at a steady speed or follow waypoints. It can also spin.
 - A radar or sonar starts from a published type. The line under **Type** says what its range figure means. Some figures are the furthest distance on the display, not a distance at which anything was detected.
 - A receiver has its own noise level and polarization, so it can sit apart from the radar it listens to.
+- **Mission** gives an object the height and speed of a documented flight, such as reconnaissance, bombing or a cruise missile. The most advanced aircraft comes first, and others are under **Flown like**. Guessed figures are named. The aircraft is taken to send nothing and to keep its bomb bays closed.
+- A **defence** is a missile system, turret or laser. Any radar on the range alerts it. Choose its class and system, or type a range. Where only a guess of the range exists, 150% is added to it.
+- A radar or receiver also has a weapon that answers it, under **Answered by**.
 - **Sensitivity** is either the published range, or typed power, gain and noise.
 
 **Simulate** runs the whole path. The plot of received signal and the 3D view share one timeline. **Assumptions and warnings** lists everything that was assumed.
 
+**Range rings** stand around radars, receivers and defences. The dashed blue ring is the furthest a radar can detect anything. The solid ring is where a weapon can answer an aircraft at its present height and in this weather. After a run its colour and word show the state:
+
+| Colour | Word | Meaning |
+|---|---|---|
+| Blue | Clear | The aircraft has not come within detection range |
+| Yellow | In range | It is within detection range, but was not detected within reach of the weapon |
+| Red | Detected | It was detected within reach of the weapon. This stays |
+| Green | Passed | It has left, and was never detected within reach |
+
+A defence answers at once. No time is allowed for aiming or for the missile's flight, so a real aircraft would have longer.
+
 **Heat map** in Simulate colours the ground, the sea, the seabed or a level slice by the reflected signal a receiver would get there. It follows the timeline, or shows the strongest level over the whole path. The emitter's own light on the ground is left out.
 
-Parts of a path that a model cannot fly are drawn in red with the reason, once the Wind Tunnel tab has worked out what it can do.
+Fast flight warms an object. The path turns red where a layer melts, softens, bends for good, cracks, peels or loses its glue, and a mark there gives the time of flight, temperature and speed. The echo follows the warm, grown model. To leave all this out, turn off **Heat and growth in fast flight** in the Calculation menu.
+
+Parts of a path that a model cannot fly are also drawn in red with the reason, once the Wind Tunnel tab has worked out what it can do.
 
 Radar does not reach below the sea surface, and sonar does not reach above it.
 
@@ -68,6 +84,7 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 - Basic shapes and imported CAD files are solids: they show and select their real faces, edges and corners. STL, OBJ and other mesh files show their triangles.
 - The program asks before an edit that would turn a solid into a mesh.
 - **Symmetrical: edit both sides together** repeats each edit on the other side of the mirror plane. It is on for basic shapes. An imported model that is nearly symmetrical brings up a question with the choice of half to keep.
+- **Join with** fuses another model into this one, and its inside is gone. **Put inside** keeps the other model as a separate part with its own layers, where it stands.
 - Drag a selected node to bend the surface. **Reach** sets how much around it follows. One option bends without stretching, and locked nodes never move.
 - To round one edge, choose **Edge**, click it, type a radius and press **Round edge**.
 - On a solid the radius is exact. Round the edges first, then bend, because bending makes it a mesh.
@@ -90,9 +107,28 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 - **Plots…** shows the power reflected, passed through and absorbed.
 - **Search for a design…** looks for the weakest echo within your limits on thickness, weight and materials. Treat the results as starting points.
 
+**Cardboard drones and other see-through shells**
+
+Cardboard does not absorb radar. It lets nearly all of it through, and the echo comes from the motor, battery, wiring and payload inside.
+
+1. Make the body. When adding a stack, start from **Cardboard shell, see-through**, and put it on the surface. For another material, set **Body behind it** to **Nothing: thin sheet**.
+2. Make the motor, battery and other parts as models of their own, and place them where they belong in the body.
+3. Select the body and use **Put inside** for each part.
+
+**Fast flight**, under the layers, says at what speeds a stack lasts.
+
+1. Choose what the **Body's skin** is made of, and its thickness. Without it, only the layers themselves are checked.
+2. Choose the **Surface finish**. Rough surfaces drag more and warm faster. **Own roughness** lists everyday surfaces, from mirror polish to pumice, with the size of their grains. The line below gives the same in industrial terms (Ra and N grade), with the pattern of the tile included.
+3. Choose the **Glue**: a toughened epoxy (to 204 °C), a soft silicone (to 260 °C), **Best for the temperature**, or **Own** if you have a test of another one. The result is shown with each of the two, so you can compare them.
+4. Read the result: the range of speeds that holds, what fails first, and which values are missing.
+
+This is for long, steady flight at the height you type. A short dash may survive more, which the Test Range works out second by second. Cold air at height can crack or peel a coating too, so some stacks also have a lowest speed.
+
 A material with missing data says so, and its figures are never filled in for you. **New material…** takes your own values.
 
-Under water, only materials rated waterproof are offered for the outer layer.
+The iron powder absorbers come in two versions, bound with epoxy and with silicone rubber. One of each pair was measured. The other is worked out from it, and its **Status** says estimated.
+
+Under water, only materials rated waterproof are offered for the outer layer. Sonar refuses to run on an object whose outside is not waterproof, and names the stack to change.
 
 ## Wind Tunnel tab
 
@@ -100,6 +136,7 @@ Choose **Whole model** or **Wing section** at the top, set the air on the left, 
 
 - **Quick** takes seconds and works up to Mach 0.7. **Detailed** shows shock waves and works from Mach 0.1 to 2.3. Its expected time and memory are shown before it starts, and **Stop** ends it.
 - Colours on the model show pressure: blue is suction, orange is pressure. Dots mark shock waves.
+- **Friction of the surface** lists the friction of each stack, and how it falls as the skin warms, up to the temperature where the material stops being usable.
 - **Radar echo of sharp edges** draws the edges thicker and green where they reflect more, so shape changes can be judged for both.
 - **Keep for comparison** lists designs side by side by lift, drag and edge echo.
 
@@ -129,6 +166,7 @@ Choose the model, the radar or sonar, the directions and the height angle, then 
 - **Keep for comparison** holds a design on the plot while you try another.
 - **Other views of the echo** shows it against frequency, with separate emitter and receiver, as a map of all directions, or as colours on the model.
 - **All directions, with a limit** shows the echo around the model from the side, from above and in 3D. Directions above the limit are marked and listed. Choose one to see which faces and edges cause it.
+- **Fast flight** lists the speeds each stack lasts at, at sea level and at 11 km.
 - **Absorbed power and heating** shows where power is lost in the layers, and how warm they get over time. This needs density, heat conductivity and heat capacity for every layer.
 - **Show infrared on the model** shows what the warmed surface gives off.
 
@@ -161,18 +199,23 @@ The wind tunnel was compared with measurements too:
 |---|---|
 | NACA 0012 wing section | Lift up to 11% high, drag within 3%, stall 2 to 3 degrees early |
 | Swept wing at Mach 0.84 | Both shock waves in place, pressure coefficient within about 0.1 |
-| Sharp delta wing | Lift 8 to 24% high |
+| Sharp delta wing | Lift 8 to 24% high, mostly near the trailing edge |
+| Detailed method on a wing section without friction | Lift 9 to 24% low, closest with the finest cells |
 | Wedge at Mach 2 | Within 0.3 degrees and 0.1% of the exact shock |
 
 These are not included yet:
 
 - Waves that travel along a surface.
+- The delay in a see-through shell, its far walls, and bounces between the shell and the parts inside.
 - Echoes from the ground, sea or seabed that could hide an object.
 - Ringing inside hollow or solid objects under water.
 - Differences along and across the grain of wood or carbon fibre.
 - Stall and air breaking away behind shock waves in the detailed airflow method.
+- Lift lost to friction, in the detailed airflow method.
+- Air pulling at the layers. Only uneven growth, heat and the glue are checked. The aircraft itself is taken to hold.
+- Bank in a turn on the test range. An object stays level, so its echo there is not that of a banked aircraft.
 
-Nothing has been compared with a bench measurement yet. [ROADMAP.md](../ROADMAP.md) has the full list.
+The test range is virtual: no physical samples are made or measured. Results are checked against published ones, and the checks still to do are in the roadmap. [ROADMAP.md](../ROADMAP.md) has the full list.
 
 ## Saving and running without the window
 

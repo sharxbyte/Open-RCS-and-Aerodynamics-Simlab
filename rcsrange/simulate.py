@@ -3,20 +3,16 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import air, ocean
-from .const import C0
+from . import air, defence, flight, hot, ocean
+from .const import C0, Cancelled
 from .physics import SEAWATER_DENSITY, beam_loss, detection_chance, radar_snr, ridge_loss, snr_needed
-from .project import Project
+from .project import Project, need_waterproof
 from .rcs import Body, scatter, unit
 
 DETECTED, WEAK, HIDDEN, OUTSIDE, NO_PATH = range(5)
 STATES = ["Detected", "Too weak", "Hidden", "Outside beam", "No path"]
 SIM_RAYS = 20_000
 BENT = 41                        # points kept of each bent sound path
-
-
-class Cancelled(Exception):
-    pass
 
 
 def pairs(p: Project):
@@ -64,12 +60,25 @@ def run(p: Project, progress=None, stop=None):
     t = np.linspace(0, p.sim["duration"], int(p.sim["samples"]))
     objs = [o for o in p.items if o.kind == "object" and p.model(o.model)]
     prs = pairs(p)
+    if p.site.has_water() and any(e.kind == "sonar" for e, _ in prs):
+        need_waterproof(p, *(p.model(o.model) for o in objs if (o.position(t)[:, 2] < 0).any()))
     bodies = {o.model: Body.of(p.model(o.model)) for o in objs}
-    rows, warn = [], []
+    rows, warn, heat = [], [], []
     total = max(1, len(objs) * len(prs))
     for a, o in enumerate(objs):
         X, R = o.position(t), o.rotations(t)
         under = p.site.has_water() & (X[:, 2] < 0)
+        m, soaks = p.model(o.model), None
+        if hot.flies(o) and p.calc.get("heat", True) and not under.all():
+            soaks = hot.along(m, p.mats(), t, hot.path_speed(o, t), X[:, 2], flight.settings(m)["warmer"])
+            fails = sorted((f for s in soaks.values() for f in s.failures), key=lambda f: f.time)
+            heat.append(dict(object=o.id, hottest=np.max([s.hottest.max(1) if s.plies else np.full(len(t), np.nan) for s in soaks.values()], axis=0),
+                             failures=[{**f.__dict__, "text": f.text()} for f in fails]))
+            notes = [n for s in soaks.values() for n in s.notes]
+            if max((np.abs(s.hottest - hot.ROOM).max() for s in soaks.values() if s.plies), default=0) > hot.SMALL or any("Choose what" in n for n in notes):
+                warn += [f"{o.name}: {n}" for n in notes]
+            warn += [f"{o.name}: {f.text()}" for f in fails]
+        warmed = {}
         for b, (e, r) in enumerate(prs):
             done = a * len(prs) + b
 
@@ -79,12 +88,44 @@ def run(p: Project, progress=None, stop=None):
                 if progress:
                     progress((done + x) / total)
             tick(0)
-            rows.append(_pair(p, t, o, X, R, under, e, r, bodies[o.model], tick, warn))
+            rows.append(_pair(p, t, o, X, R, under, e, r, bodies[o.model], tick, warn, (m, soaks, warmed) if soaks else None))
     if not objs:
         warn.append("There is no object on the range to look at")
     if not prs:
         warn.append("There is no radar or sonar on the range")
-    return dict(t=t, rows=rows, warnings=sorted(set(warn)))
+    answers = [a for o in objs for a in _answers(p, t, o, [r for r in rows if r["object"] == o.id and not r["sonar"]], warn)]
+    return dict(t=t, rows=rows, warnings=sorted(set(warn)), heat=heat, answers=answers)
+
+
+def _answers(p, t, o, rows, warn):
+    """Who answers an alert, and when the aircraft is within its reach. One entry for each radar, receiver and defence."""
+    X, out = o.position(t), []
+    radars = [e for e in p.emitters() if e.kind == "radar"]
+    near = {e.id: np.linalg.norm(X - e.position(t), axis=1) <= e.limit for e in radars}
+    for a in p.items:
+        R, s = defence.reach_of(a)
+        if a.kind not in ("radar", "receiver", "defence") or R is None:
+            continue
+        calls = [a] if a.kind == "radar" else [e for e in radars if a.kind == "defence" or not a.listens or e.id in a.listens]
+        use = [r for r in rows if a.kind == "defence" or r["receiver"] == a.id]
+        close = np.any([near[e.id] for e in calls], axis=0) if calls else np.zeros(len(t), bool)
+        seen = np.any([r["state"] == DETECTED for r in use], axis=0) if use else np.zeros(len(t), bool)
+        P = a.position(t)
+        hit = seen & defence.in_reach(a, X, P, p.site.weather)
+        if a.kind == "defence" and (s is None or s.guidance != "active radar"):              # it needs a clear line to the aircraft itself
+            for i in np.flatnonzero(hit):
+                d, g = p.site.profile(P[i], X[i], radar=True)
+                hit[i] = d[-1] < 1 or not ridge_loss(d, g, P[i, 2], X[i, 2], 1e-6, curved=True)[1]
+        st = defence.states(close, seen, hit)
+        when = lambda k: float(t[np.argmax(k)]) if k.any() else None
+        out.append(dict(object=o.id, item=a.id, state=st, alert=when(seen), reached=when(hit)))
+        if s and s.guess and a.reach is None:
+            warn.append(f"{a.name}: the range of {s.name} is not published. {s.reach / 1000:g} km is a guess with 150% added")
+        if a.kind == "defence" and not radars:
+            warn.append(f"{a.name}: there is no radar on the range to alert it")
+    if out:
+        warn.append("Defences answer an alert at once. No time is allowed for aiming or for the missile's flight")
+    return out
 
 
 def strength(p, e, rt, rr, ze, zo, zr, s10, tl=None, r=None, warn=None):
@@ -124,8 +165,9 @@ def strength(p, e, rt, rr, ze, zo, zr, s10, tl=None, r=None, warn=None):
                      S["noise_fig_db"], S["loss_db"], S["pulses"]) - need - lost
 
 
-def _pair(p, t, o, X, R, under, e, r, body, tick, warn):
-    """One emitter, receiver and object. Times t are when the signal reaches the object."""
+def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None):
+    """One emitter, receiver and object. Times t are when the signal reaches the object. warm: the model, its temperatures, and
+    a store of the warm bodies made so far."""
     n, sonar, site = len(t), e.kind == "sonar", p.site
     mono = r is e
     c = p.sound_speed(max(0.0, -float(np.mean(X[:, 2])))) if sonar else C0
@@ -199,12 +241,24 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn):
         dr_b = db if mono else np.einsum("nji,nj->ni", R[k], dr[k])
         same = still and len(k) == n
         sel = slice(0, 1) if same else slice(None)
-        res = scatter(body, e.freq, unit(db[sel]), unit(dr_b[sel]), rt[k][sel], rr[k][sel], e.pol,
-                      (SEAWATER_DENSITY, c) if sonar else None, p.mats(), p.calc["edges"], p.calc["bounces"],
-                      progress=(lambda x: tick(.5 + .5 * x)) if bent else tick, max_rays=SIM_RAYS,
-                      pol_rx=None if mono or sonar or r.rx_pol == "same" else r.rx_pol, gpu=p.use_gpu())
-        sigma[k] = res.sigma if not same else res.sigma[0]
-        warn += [f"{o.name}: {w}" for w in res.warnings]
+        parts = hot.groups(warm[0], warm[1], lam) if warm and not sonar else None
+        group, mid = parts or (np.zeros(n, int), [None])
+        used = [g for g in range(len(mid)) if (group[k] == g).any()]
+        for j, g in enumerate(used):                           # an aircraft that warms is looked at once for each of a few temperatures
+            on = slice(None) if len(used) == 1 else group[k] == g
+            if mid[g] is None:
+                b, mats = body, p.mats()
+            else:
+                if mid[g] not in warm[2]:
+                    x, mats = hot.warm_model(warm[0], warm[1], mid[g], p.mats())
+                    warm[2][mid[g]] = Body.of(x), mats
+                b, mats = warm[2][mid[g]]
+            step = lambda x, j=j: tick((.5 + .5 * (j + x) / len(used)) if bent else (j + x) / len(used))
+            res = scatter(b, e.freq, unit(db[on][sel]), unit(dr_b[on][sel]), rt[k][on][sel], rr[k][on][sel], e.pol,
+                          (SEAWATER_DENSITY, c) if sonar else None, mats, p.calc["edges"], p.calc["bounces"], progress=step, max_rays=SIM_RAYS,
+                          pol_rx=None if mono or sonar or r.rx_pol == "same" else r.rx_pol, gpu=p.use_gpu())
+            sigma[k[on]] = res.sigma if not same else res.sigma[0]
+            warn += [f"{o.name}: {w}" for w in res.warnings]
     s10 = 10 * np.log10(np.maximum(np.where(np.isfinite(sigma), sigma, 1e-12), 1e-12))
     margin = strength(p, e, rt, rr, Te[:, 2], X[:, 2], Tr[:, 2], s10, tl.sum(0) if bent else None, r, warn)
     margin = margin - loss - beam - (0 if mono else r.noise)

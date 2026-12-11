@@ -35,6 +35,18 @@ Use this page only when `data/` and the other notes do not have the answer. Pape
 | Echo of open intakes | data/aircraft/intake_echoes.csv; Chung and Tuan 2021; Anastassiu 2003 (review); Wong 2006 (measured) |
 | Airflow near and above the speed of sound | Toro 1994; Jameson 1981; Aftosmis 1998; Spalart and Allmaras 1992 |
 | Airflow over shapes | Katz and Plotkin 2001; Hess and Smith 1967 |
+| How our airflow differs from other programs | PROGRAM_NOTES.md, "how other programs differ" |
+| Curved walls and outer boundaries in airflow | Dadone and Grossman 1994; Thomas and Salas 1986 |
+| Friction on cells that do not follow the surface | Berger and Aftosmis 2012 |
+| Flaps and control surfaces | Olson 2015 (curves of flap effect, Fig. 3); NACA report 661 (measured plain flap) |
+| Sharing work between jets and control surfaces | Durham 1993; Scalera 1999; Cook and Gregory 2021 |
+| Smooth paths through points | Yuksel 2011 |
+| Detection and response ranges of air defence | data/defence/systems.csv; RUSI 2019; CSIS Missile Threat |
+| Heights and speeds flown on missions | data/aircraft/missions.csv |
+| Fog and cloud | ITU-R P.840-9 (radar); data/air/clouds.csv |
+| Roughness of surfaces and patterns | data/aircraft/roughness_scale.csv; Flack 2020 |
+| Glues | data/materials/adhesives.csv |
+| Strength and heat of wood | USDA Wood Handbook, chapters 4 and 5 |
 | Wing sections | data/aircraft/wind_checks; Drela 1989 (XFOIL); NACA report 824 (measured data) |
 | Sharp swept wings | Polhamus 1971; NASA TM-4645 (measured pressures) |
 | Intakes | Seddon and Goldsmith 1999; NASA Glenn on choked flow |
@@ -110,7 +122,51 @@ Found by search in December 2026. Titles checked in NASA's registry. Only the pa
 - FluidX3D, lattice Boltzmann on graphics cards: https://github.com/ProjectPhysX/FluidX3D (Mach 0.3 at most; non-commercial license)
 - Canopy film patents: US 7,618,580; US 9,085,349; US 9,309,589; US 10,780,972. Absorber in laminates: US 7,834,799
 
+## Free to read: airflow accuracy, flight control and ranges (December 2026)
+- NACA 0012, how to run it and what seven programs give: https://tmbwg.github.io/turbmodels/naca0012_val.html and https://tmbwg.github.io/turbmodels/naca0012_val_sa.html (boundary 500 chords away; programs within 1% in lift and 4% in drag)
+- McCroskey 1987, how far NACA 0012 measurements can be trusted, NASA TM-100019: https://ntrs.nasa.gov/citations/19880002254 (text layer is poor; read the page images)
+- Dadone and Grossman, curved walls: abstract at https://ntrs.nasa.gov/citations/19930061031. The paper itself was not read
+- Berger and Aftosmis 2012, friction on cut cells: https://ntrs.nasa.gov/citations/20120006658
+- Fidkowski 2022, mfoil, an open rewrite of XFOIL: https://websites.umich.edu/~kfid/codes/mfoil/mfoil.pdf
+- Olson 2015, quick estimates with flaps: https://ntrs.nasa.gov/citations/20150006019
+- NACA report 661, NACA 23012 with plain and split flaps: https://ntrs.nasa.gov/citations/19930091736 (title checked, values not read)
+- Scalera 1999, sharing control on the F-15 ACTIVE, thesis: https://vtechworks.lib.vt.edu/items/343bf926-8207-45bd-ad8a-b2c3a4493224 (abstract read)
+- Cook and Gregory 2021, control of aircraft that take off vertically: https://ntrs.nasa.gov/citations/20210000418 (introduction read)
+- Hunt, Wray and Moin 1988, finding vortices: report CTR-S88, p. 193. Seen as a citation only
+- RUSI 2019, Modern Russian and Chinese Integrated Air Defence Systems: https://static.rusi.org/20191118_iads_bronk_web_final.pdf (short about 15 km, medium about 75 km, long up to 400 km)
+- S-300: radar range 300 km and missile range 5 to 150 km at https://www.rferl.org/a/s-300/32185086.html; missile ranges by type at https://missilethreat.csis.org/defsys/s-300/
+- Passive receivers: VERA-NG 400 to 450 km and Kolchuga 450 to 600 km, limited by the horizon. Makers' claims, seen as search extracts. Both find aircraft by the aircraft's own signals, not by echoes
+
+## Free to read: heat and strength of materials, friction (December 2026)
+- Inconel 718: Special Metals bulletin SMC-045. Hastelloy X: Haynes International brochure. Both give values by temperature
+- NIST cryogenic material fits (aluminium, titanium, G-10, nylon, PVC, copper, PTFE), up to 300 K: https://trc.nist.gov/cryogenics/materials/materialproperties.htm
+- Resistivity of aluminium by temperature, Desai 1984: https://srd.nist.gov/JPCRD/jpcrd260.pdf. Copper and gold, Matula 1979: https://srd.nist.gov/JPCRD/jpcrd155.pdf
+- Densities of the elements, NIST: https://physics.nist.gov/PhysRefData/XrayMassCoef/tab1.html
+- Titanium 5Al-2.5Sn, NASA TN D-4444: https://ntrs.nasa.gov/citations/19680013415
+- Hot alumina at radar frequencies, NASA Glenn: https://ntrs.nasa.gov/citations/20070010441 (abstract read)
+- Friction of smooth and rough plates, Jaffer: https://arxiv.org/abs/1810.05743
+- Roughness at Mach 1.6 to 2.9, Czarnecki 1958, NACA TN 4299: https://ntrs.nasa.gov/citations/19930085196. Turbulent friction formulas against measurements, NASA TN D-5089: https://ntrs.nasa.gov/citations/19690019766
+- Paint and metal finishes: Missile DATCOM manual, AFRL-RB-WP-TR-2009-3015, copy at https://www.scribd.com/document/47016651/MissileDATCOM-Rel-08 (seen through a search result)
+
+## Free to read: weather, glue, wood and roughness (December 2026)
+- Fog and cloud, ITU-R P.840-9: https://www.itu.int/dms_pubrec/itu-r/rec/p/R-REC-P.840-9-202308-I!!PDF-E.pdf (eqs. 2 to 10, fog on p. 2)
+- Water in clouds: https://en.wikipedia.org/wiki/Liquid_water_content
+- Fog and cloud shorten the range of laser weapons, CRS report R46925: https://sgp.fas.org/crs/weapons/R46925.pdf
+- Roughness with peaks and pits, Flack 2020, accepted copy: https://oist.repo.nii.ac.jp/record/1571/files/Flack%20Schultz%20Barros%20FTaC%20Accepted.pdf
+- Roughness of everyday surfaces: https://en.wikipedia.org/wiki/Friction_loss and https://www.engineeringtoolbox.com/surface-roughness-ventilation-ducts-d_209.html. Sandpaper grain sizes: https://www.fine-tools.com/G10019.html
+- Epoxy film FM 209-1M, NASA TP-20210017738: https://ntrs.nasa.gov/api/citations/20210017738/downloads/NASA_TP_20210017738_Corrected.pdf (Table 3, p. 21)
+- Epoxy Supreme 10HT, sponsored article by Master Bond: https://spectrum.ieee.org/high-strength-nasa-low-outgassing-approved-epoxy
+- Carbonyl iron mixtures and the logarithmic law, Semenenko 2021: https://ore.exeter.ac.uk/repository/handle/10871/127849
+- Stycast 2850FT, bare and with steel powder, Wollack and others: https://lhea.gsfc.nasa.gov/archive/arcade/pubs/arc2_steelcast_2008.pdf (Table 1, caption of Fig. 3)
+- Cardboard drones: https://www.tomshardware.com/tech-industry/japan-is-deploying-ultra-cheap-cardboard-drones-built-for-swarm-warfare-and-expendable-combat-missions-usd2-000-expendable-combat-drones-cost-less-than-some-gaming-pcs (AirKamuy 150), https://corvouas.com.au/wp-content/uploads/CORVO-PPDS-web-version-23082023-compressed.pdf and https://en.wikipedia.org/wiki/Sypaq_Corvo_Precision_Payload_Delivery_System (Corvo)
+- Radar echo of small drones by material, Semkin 2020: https://research.aalto.fi/files/42188619/Semkin_Analyzing_Radar_IEEEAccess.pdf (26 to 40 GHz, plastic and foam harder to see than carbon fibre)
+- Silicone DOWSIL 93-076: https://www.farnell.com/datasheets/2936570.pdf (p. 2)
+- Wood Handbook, chapter 4: https://research.fs.usda.gov/download/treesearch/62243.pdf, chapter 5: https://research.fs.usda.gov/download/treesearch/62244.pdf
+- Stiffness of common solids: https://www.engineeringtoolbox.com/young-modulus-d_417.html
+
 ## Access notes
+- Refused automatic downloads in December 2026: DTIC, Toray data sheets, Curbell, and copies of MIL-HDBK-5. NIST Monograph 177 timed out, and so did the whole Wood Handbook, whose single chapters work. 3M's AF 163-2 data sheet and rexolite.com also failed. Open them in a browser.
+- masterbond.com, 3M data sheets, specialchem and the BBC visual stories (bbc.co.uk/news/resources): refused automatic reading. Open in a browser.
 - af.mil, nationalmuseum.af.mil, migflug.com, globalsecurity.org: block scripted reading with error 403.
 - corning.com: blocks scripted downloads.
 - DTIC (apps.dtic.mil): blocks scripted downloads with error 403. Open in a browser.
@@ -120,6 +176,15 @@ Found by search in December 2026. Titles checked in NASA's registry. Only the pa
 - Mitzner 1974 (AD0918861): cover limits distribution to US government agencies. Use Shore and Yaghjian 1988 or Knott 1985 instead.
 
 ## Already searched without success (December 2026)
+- A measured radar echo of a cardboard or foam-board drone. Articles say cardboard is nearly transparent, and cite no study.
+- Radar values of Supreme 10HT or DOWSIL 93-076.
+- One military standard for response range against detection range. Figures are given for each system.
+- A 2026 study of corrugated cardboard as a radar absorber or reflector. Closest: a review of carbon-filled absorbing coatings, not cardboard (https://www.frontiersin.org/journals/materials/articles/10.3389/fmats.2026.1997216/full), and a 60 GHz paper that only mentions cardboard boxes (https://arxiv.org/html/2605.31267v1). Our own estimate is in PROGRAM_NOTES.md.
+- Grain size or roughness of pumice. ISO 6344 grain sizes on Wikipedia.
+- Heat and strength of Rexolite, tiles, PVB, silicon carbide fibre composites, nanotube epoxy, black iron oxide in epoxy, and tile rubber.
+- Expansion and stiffness of IM7/977-3 laminate, yield of aluminium 7039 in a primary source.
+- Plain-flap measurements on a NACA 0012. NACA report 661 covers the 23012, and TN 3797 the 0006.
+- Why the 65 degree delta wing of TM-4645 shows a small force at 0 degrees. Next: the final report of the Second Vortex Flow Experiment (VFE-2).
 - Hickory permittivity at microwave frequencies. Next: full text of James 1975 and Torgovnikov 1993.
 - Loss tangent of PVB interlayer. Next: the University of Michigan thesis on windshields at 1-35 GHz, https://deepblue.lib.umich.edu/handle/2027.42/194383
 - Permittivity of silicon carbide and boron carbide armour ceramics. NIST TN 1520 Table 3 lists ceramics but gives no permittivity.

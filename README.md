@@ -7,19 +7,24 @@ These were programmed using Visual Studio Code, with the assistance of Claude Co
 ## What it does
 
 - Place objects, radar, sonar and receivers on a land, sea or mixed range, and play back who detects what.
+- Add air defences, fly documented missions past them in rain, fog or cloud, and see in coloured rings when the aircraft is detected within their reach.
 - Import a CAD solid or mesh, or build a shape. Round its edges, bend it, and cover it with textured layers of real materials.
 - See how much each layer reduces the echo, and how much comes from its material or its geometry.
 - See the echo against angle and frequency, where on the model it comes from, and how warm the layers get.
 - See the echo in every direction as a 3D graph, with the directions above a limit marked, and as a heat map on the ground or seabed.
+- Put a motor, battery or payload inside a see-through shell, such as a cardboard drone, and see what radar sees of it.
 - Cut windows, thrust ports and intakes into a model, with or without a grid over the intake.
 - Search for layers that reflect least, start from published absorber patterns, and compare measured data with the calculation.
 - Put a wing section or a whole model in a wind tunnel, from a hover to Mach 2.3. See lift, drag, pressure and shock waves, and whether it can fly, glide or hover.
+- See how fast flight warms and stretches the skin, when a layer melts, bends, cracks or peels, and how the echo changes with it.
 
 The [user guide](docs/USER_GUIDE.md) explains each part. Results are estimates from high-frequency methods. Methods, missing data and assumptions are listed beside them. [ROADMAP.md](ROADMAP.md) lists what is not finished.
 
 ## Run
 
-Python 3.12 on Windows:
+**Without Python:** download the Windows program from [Releases](https://github.com/sharxbyte/Open-RCS-and-Aerodynamics-Simlab/releases), unzip it and start `RCSTestRange.exe`.
+
+**From source**, with Python 3.12 on Windows:
 
 ```
 py -3.12 -m venv .venv

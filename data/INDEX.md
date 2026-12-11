@@ -10,13 +10,21 @@ An empty cell means unknown, never zero. Known problems are in [DATA_NOTES.md](.
 |---|---|---|---|
 | [radar_permittivity.csv](materials/radar_permittivity.csv) | Permittivity and loss at single frequencies | 107 | material, condition, frequency_ghz, eps_real, loss_tangent, source, status |
 | [conductors.csv](materials/conductors.csv) | Conductivity of metals, aerospace alloys and carbon fibre | 9 | material, condition, conductivity_s_m, heat_k_w_mk, source, status |
-| [magnetic_absorbers.csv](materials/magnetic_absorbers.csv) | Permittivity and permeability of absorbers, by frequency | 95 | material, condition, frequency_ghz, eps_real, eps_imag, mu_real, mu_imag |
+| [magnetic_absorbers.csv](materials/magnetic_absorbers.csv) | Permittivity and permeability of absorbers in epoxy and in silicone, by frequency | 190 | material, condition, frequency_ghz, eps_real, eps_imag, mu_real, mu_imag, status |
+| [thermal.csv](materials/thermal.csv) | Expansion, stiffness, strength, heat and temperature limits, by temperature | 554 | material, property, temperature_c, value, source, location, status |
+| [adhesives.csv](materials/adhesives.csv) | Glues for the layers, best balance first | 2 | adhesive, from_c, to_c, energy_j_m2, source, location |
 | [cardboard_flutes.csv](materials/cardboard_flutes.csv) | Flute sizes of corrugated board | 5 | flute, height_mm, pitch_mm, take_up_min |
 | [sound.csv](materials/sound.csv) | Density, stiffness and loss for sound | 1 | material, density_kg_m3, youngs_modulus_mpa, loss_factor, poissons_ratio |
 | [stealth_use.csv](materials/stealth_use.csv) | Materials known or suspected on stealth aircraft | 16 | material, where, confidence, values_in_tables |
 | [itu_p2040_4_fits.csv](materials/itu_p2040_4_fits.csv) | Permittivity and conductivity as formulas in frequency | 38 | material, a, b, c, d, f_min_ghz, f_max_ghz |
 | [wood_panel_emissivity.csv](materials/wood_panel_emissivity.csv) | Infrared emissivity of wood panels | 11 | material, thickness_mm, emissivity, source |
 | [coverage.csv](materials/coverage.csv) | What is known or missing for each material, and its water rating | 55 | material, radar_data, infrared_data, acoustic_data, water_rating |
+
+## Defences
+
+| Table | What it holds | Rows | Main columns |
+|---|---|---|---|
+| [systems.csv](defence/systems.csv) | Missiles, turrets and lasers, most advanced of each class first | 26 | system, country, class, range_m, ceiling_m, guidance, status, source_url |
 
 ## Sensors, water and terrain
 
@@ -28,11 +36,14 @@ An empty cell means unknown, never zero. Known problems are in [DATA_NOTES.md](.
 
 ## Aircraft
 
-The program reads the echo limits. The other tables are sources of default figures, and measurements for the tests.
+The program reads the echo limits, the finishes, the roughness scale and the missions. The other tables are sources of default figures, and measurements for the tests.
 
 | Table | What it holds | Rows | Main columns |
 |---|---|---|---|
 | [speeds.csv](aircraft/speeds.csv) | Approach, cruise, combat and top speeds of stealth aircraft | 19 | aircraft, phase, speed_min, speed_max, unit, confidence |
+| [finishes.csv](aircraft/finishes.csv) | Roughness of painted and bare surfaces, as sand grains | 5 | finish, sand_grain_in, source, status |
+| [roughness_scale.csv](aircraft/roughness_scale.csv) | Everyday surfaces by size of their grains, fine to coarse | 11 | example, grain_low_um, grain_high_um, status |
+| [missions.csv](aircraft/missions.csv) | Height and speed of flights, by kind of mission | 25 | mission, aircraft, country, height_m, speed_m_s, height_status, speed_status |
 | [intake_echoes.csv](aircraft/intake_echoes.csv) | Published echoes of open intakes and engine faces | 13 | case, frequency_ghz, view, echo_dbsm, change_db |
 | [echo_thresholds.csv](aircraft/echo_thresholds.csv) | Public echo estimates for stealth aircraft and submarines, and the default limits | 14 | target, kind, view, level_db, unit, confidence |
 | [naca0012_ladson.csv](aircraft/wind_checks/naca0012_ladson.csv) | Measured lift and drag of a NACA 0012 section | 53 | grit, alpha_deg, cl, cd |
@@ -53,6 +64,7 @@ The program reads the echo limits. The other tables are sources of default figur
 | [oxygen_lines.csv](air/oxygen_lines.csv) | Oxygen absorption lines, ITU-R P.676-13 | 44 | f0_ghz, a1 to a6 |
 | [water_vapour_lines.csv](air/water_vapour_lines.csv) | Water vapour absorption lines, ITU-R P.676-13 | 35 | f0_ghz, b1 to b6 |
 | [rain_coefficients.csv](air/rain_coefficients.csv) | Coefficients of the rain-loss formulas, ITU-R P.838-3 | 18 | coefficient, j, a, b, c, m, c_line |
+| [clouds.csv](air/clouds.csv) | Kinds of cloud: heights, water, cover and drop size | 5 | cloud, base_m, top_m, water_g_m3, cover_pct, drops_um |
 
 ## Sources
 
@@ -71,6 +83,6 @@ The program reads the echo limits. The other tables are sources of default figur
 | Ceramics | radar_permittivity: alumina in five grades, silicon nitride, aluminium nitride, zirconia, porcelain, mullite, tile |
 | Ground | itu_p2040_4_fits: very dry, medium dry and wet ground |
 | Metals | conductors: gold, copper, aluminium, titanium and nickel alloys. itu_p2040_4_fits: one generic metal |
-| Radar absorbers | magnetic_absorbers: black iron oxide in epoxy, carbonyl iron in rubber. radar_permittivity: silicon carbide fibre, carbon nanotubes |
+| Radar absorbers | magnetic_absorbers: black iron oxide and carbonyl iron, each in epoxy and silicone. radar_permittivity: silicon carbide fibre, carbon nanotubes |
 | Composites and radomes | conductors: carbon fibre. radar_permittivity: glass and quartz laminates, resins, aramid honeycomb |
 | Cardboard | radar_permittivity: flat and corrugated |

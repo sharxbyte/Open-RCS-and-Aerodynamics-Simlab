@@ -6,6 +6,7 @@ import numpy as np
 from . import ocean, rcs
 from .const import C0
 from .physics import SEAWATER_DENSITY, ridge_loss
+from .project import need_waterproof
 from .rcs import Body, unit
 from .simulate import Cancelled, _beam_db, strength
 
@@ -82,7 +83,7 @@ class Scene:
         p, e, k = self.p, self.e, 2 * np.pi * self.e.freq / self.c
         m = body.model
         tab = {i: rcs.tile_table(m.stacks[i], e.freq, p.mats(), self.water) for i in np.unique(m.face_stack) if m.stacks[i].textured()}
-        plain = p.use_gpu() and not any(len(t.orders) or t.rough is not None for t in tab.values()) and not (m.features and not self.sonar)
+        plain = p.use_gpu() and not any(len(t.orders) or t.rough is not None for t in tab.values()) and (self.sonar or not rcs.has_hidden(body))
         D0 = np.broadcast_to(d0, d1.shape)
         if not plain:
             r = rcs.scatter(body, e.freq, D0, d1, np.full(len(d1), r0), r1, e.pol, self.water, p.mats(), p.calc["edges"], p.calc["bounces"],
@@ -168,6 +169,9 @@ def make(p, emitter, times, detail="Normal", where="surface", depth=50.0, progre
         raise ValueError("Choose a radar or sonar first")
     if not any(o.kind == "object" and p.model(o.model) for o in p.items):
         raise ValueError("There is no object on the range to reflect the signal")
+    if e.kind == "sonar" and p.site.has_water():
+        need_waterproof(p, *(p.model(o.model) for o in p.items if o.kind == "object" and p.model(o.model)
+                             and (o.position(np.atleast_1d(np.asarray(times, float)))[:, 2] < 0).any()))
     s = Scene(p, e, DETAIL[detail], where, depth)
     times, frames, others = np.atleast_1d(np.asarray(times, float)), [], []
     for i, t in enumerate(times):

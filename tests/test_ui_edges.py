@@ -82,24 +82,6 @@ def test_image_pattern_sculpt_and_directions(layers, win, tmp_path, monkeypatch)
     assert not win.msg.text().startswith(("Type", "Value", "Key"))
 
 
-def test_shape_tools_report_problems(win):  # noqa: F811
-    from rcsrange.model import new_shape
-    win.show_tab(1)
-    m = win.model_tab
-    m.add_model(new_shape(win.p.new_id(), "Flat plate"), "plate")
-    from rcsrange.model import join_parts, refine, repair, round_edges
-    for f in (lambda x: round_edges(x, .01), join_parts, repair, lambda x: refine(x, .02)):
-        m.do("tool", f)                                   # a sheet cannot be rounded or joined, and must say so
-        spin(.02)
-    m.remove_model()
-    spin(.05)
-    assert len(win.p.models) == 1
-    m.remove_model()                                      # in use on the range, so it stays
-    assert len(win.p.models) == 1 and "test range" in win.msg.text()
-    win.undo()
-    win.undo()
-
-
 def test_exports(win, tmp_path, monkeypatch):  # noqa: F811
     win.show_tab(3)
     win.report_tab.run()

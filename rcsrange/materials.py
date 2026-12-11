@@ -15,6 +15,15 @@ from .const import data_dir
 
 AIR, PEC = "Air", "Perfect conductor"
 _TYPED = ("density", "sound_speed", "sound_loss", "shear_speed", "shear_loss", "crush_pa", "heat_k", "heat_c", "emissivity")
+# columns of thermal.csv -> (name here, words, unit). Expansion is the mean from room temperature, in millionths per degree
+THERMAL = {"density_kg_m3": ("density", "Density", "kg/m³"), "heat_k_w_mk": ("heat_k", "Heat conductivity", "W/mK"), "heat_c_j_kgk": ("heat_c", "Heat capacity", "J/kgK"),
+           "emissivity": ("emissivity", "Infrared emissivity", ""), "expansion_1e6_k": ("expansion", "Expansion", "millionths/°C"),
+           "expansion_through_1e6_k": ("expansion_through", "Expansion through the thickness", "millionths/°C"),
+           "modulus_gpa": ("modulus", "Stiffness", "GPa"), "poisson": ("poisson", "Poisson's ratio", ""), "yield_mpa": ("yield", "Yield strength", "MPa"),
+           "strength_mpa": ("strength", "Breaking strength", "MPa"), "elongation_pct": ("elongation", "Stretch at break", "%"),
+           "limit_c": ("limit", "Highest working temperature", "°C"), "soften_c": ("soften", "Softens at", "°C"), "melt_c": ("melt", "Melts at", "°C"),
+           "conductivity_ratio": ("conductivity_ratio", "Electrical conductivity against that at room temperature", "×"),
+           "permittivity_ratio": ("permittivity_ratio", "Permittivity against that at room temperature", "×")}
 _PLAIN_CONDITIONS = re.compile(r"^(\d+ C(, .*)?|linear fit.*|)$")
 
 
@@ -36,6 +45,8 @@ class Material:
     heat_k: float | None = None                  # W/mK
     heat_c: float | None = None                  # J/kgK
     emissivity: float | None = None              # 0 to 1, for the infrared bands shown
+    thermal: dict = field(default_factory=dict)  # property -> [(degrees C or None, value)], see THERMAL
+    thermal_source: dict = field(default_factory=dict)           # property -> source and status
 
     @property
     def is_pec(self):
@@ -79,19 +90,32 @@ class Material:
     def has_heat(self):
         return bool(self.density and self.heat_k and self.heat_c)
 
+    def hot(self, what, celsius=20.0):
+        """A property at a temperature in degrees C, or None where no table or typed value has it. Ends are held constant."""
+        rows = self.thermal.get(what)
+        if rows:
+            return float(np.interp(celsius, [20.0 if t is None else t for t, _ in rows], [v for _, v in rows]))
+        return getattr(self, what, None) if what in _TYPED else None
+
+    def known_to(self, what, celsius):
+        """Whether the values of a property reach this temperature, give or take 50 degrees."""
+        rows = self.thermal.get(what)
+        return bool(rows) and max(20.0 if t is None else t for t, _ in rows) + 50 >= celsius
+
     def to_dict(self):
         return dict(name=self.name, points=[list(p) for p in self.points], fits=[list(p) for p in self.fits],
-                    source=self.source, water=self.water, **{k: getattr(self, k) for k in _TYPED})
+                    source=self.source, water=self.water, thermal={k: [list(r) for r in v] for k, v in self.thermal.items()}, **{k: getattr(self, k) for k in _TYPED})
 
     @staticmethod
     def from_dict(d):
         return Material(d["name"], [tuple(p) for p in d["points"]], [tuple(p) for p in d.get("fits", [])],
                         source=d.get("source", "Entered by the user"), status="custom",
-                        water=d.get("water", "not rated"), custom=True, **{k: d.get(k) for k in _TYPED})
+                        water=d.get("water", "not rated"), custom=True, thermal={k: [tuple(r) for r in v] for k, v in d.get("thermal", {}).items()},
+                        **{k: d.get(k) for k in _TYPED})
 
 
 # library name fragment -> row in coverage.csv that gives its water rating
-_WATER = [("cardboard", "Cardboard"), ("carbonyl iron", "Carbonyl iron in rubber"),
+_WATER = [("cardboard", "Cardboard"), ("tile rubber", "Silicone and other rubbers"), ("carbonyl iron", "Carbonyl iron in rubber"),
           ("black iron oxide", "Black iron oxide (magnetite)"), ("carbon fibre", "Carbon fibre composite"),
           ("nanotube", "Carbon nanotubes in epoxy"), ("silicon carbide", "Silicon carbide fibre composite"),
           ("honeycomb", "Aramid honeycomb"), ("laminate", "Radome laminates"), ("resin", "Epoxy and polyester resin"),
@@ -153,6 +177,18 @@ def library() -> dict[str, Material]:
         speed = lambda c: abs(c) ** 2 / c.real
         m = lib.setdefault(name, Material(name, source=f'{r["source"]}, {r["location"]}', status=r["status"]))
         m.density, m.sound_speed, m.sound_loss, m.shear_speed, m.shear_loss = rho, float(speed(cp)), float(loss(cp)), float(speed(cs)), float(loss(cs))
+    for r in _rows("materials/thermal.csv"):
+        what = THERMAL[r["property"]][0]
+        for name in r["material"].split("; "):
+            m = lib[name]
+            m.thermal.setdefault(what, []).append((float(r["temperature_c"]) if r["temperature_c"] else None, float(r["value"])))
+            m.thermal_source[what] = f'{r["source"]}, {r["location"]} ({r["status"]})'
+    for m in lib.values():                             # the plain fields hold the value at room temperature
+        for what, rows in m.thermal.items():
+            rows.sort(key=lambda x: 20.0 if x[0] is None else x[0])
+        for what in ("density", "heat_k", "heat_c", "emissivity"):
+            if what in m.thermal and not (what == "density" and m.density):
+                setattr(m, what, m.hot(what))
     water = {r["material"]: r["water_rating"] for r in _rows("materials/coverage.csv")}
     for m in lib.values():
         low = m.name.lower()

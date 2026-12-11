@@ -31,3 +31,7 @@ def user_dir() -> Path:
     p = Path(base)
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+class Cancelled(Exception):
+    """The user pressed Stop."""

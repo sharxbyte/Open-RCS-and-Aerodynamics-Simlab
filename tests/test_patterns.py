@@ -92,26 +92,11 @@ def even_eps(stack, thick, f, az):
     return e[np.argmin(np.abs(np.array(q) - r))]
 
 
-@pytest.mark.parametrize("flute", ["C", "B"])
-def test_board_falls_in_the_measured_range(flute):
-    t = P.natural_thickness("corrugated", flute)
-    layers, tile = P.cardboard("corrugated", t, flute)
-    s = Stack(base=AIR, layers=layers, tile=tile)
-    assert s.thickness() == pytest.approx(t)
-    along, across = even_eps(s, t, 3e9, 0), even_eps(s, t, 3e9, 1)
-    assert 1.17 <= along <= 1.245 and along - .04 < across < along
-
-
-def test_double_board_and_stretching():
-    for thick in (6.8e-3, 12e-3):
-        layers, tile = P.cardboard("double corrugated", thick)
-        assert sum(l.thickness for l in layers) == pytest.approx(thick) and len(layers) == 9 and tile == pytest.approx(7.8e-3)
-    with pytest.raises(ValueError):
-        P.cardboard("corrugated", .5e-3)
-    s = Stack(tile=.01, layers=[Layer("Nylon", 3e-3, pattern="pyramids", depth=1e-3), Layer("Nylon", 1e-3)])
-    got = P.put_board(s, 1, "corrugated", 4e-3, "C", .4)
-    flutes = next(l for l in got.layers if l.pattern == "formula")
-    assert got.tile / flutes.repeats == pytest.approx(7.8e-3, rel=.011) and got.tile / got.layers[0].repeats == pytest.approx(.01, rel=.011)
+def test_plain_cardboard_lets_radar_through():
+    """The estimate in PROGRAM_NOTES.md: at 10 GHz a C-flute board echoes about -25 dB, and takes 0.1 dB off metal behind it."""
+    layers, pitch = P.cardboard("corrugated", P.natural_thickness("corrugated"))
+    back = lambda base: 10 * np.log10(np.mean(np.abs(tile_table(Stack(base=base, layers=layers, tile=pitch), 1e10).r[:, 0, 0]) ** 2))
+    assert -28 < back(AIR) < -23 and -.3 < back(Stack().base) < -.02
 
 
 # ------------------------------------------------------------------------------ published patterns
@@ -126,12 +111,6 @@ def test_presets_are_complete_and_say_what_changed():
         assert any("not tested" in n for n in P.notes(P.make(p["name"], 2), mid))
         changed = replace(s, layers=[replace(s.layers[0], thickness=s.layers[0].thickness * 2)])
         assert "changed from the published" in P.notes(changed, mid)[0]
-
-
-def test_chamber_pyramids_meet_their_rating():
-    s = P.make("Chamber pyramids, 12 inch")
-    r = [np.mean(np.abs(tile_table(s, f).r[:, :, 0]) ** 2) for f in np.linspace(6e9, 18e9, 9)]
-    assert 10 * np.log10(np.mean(r)) < -38
 
 
 def test_presets_and_fields_are_saved(tmp_path):

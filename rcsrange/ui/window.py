@@ -5,12 +5,12 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import gpu
-from ..const import user_dir
+from ..const import data_dir, user_dir
 from ..model import save_solid
 from ..project import Project, demo, water_problems
 from . import theme
@@ -26,6 +26,7 @@ FILTER = "Test range projects (*.rcsproj)"
 class Window(QMainWindow):
     def __init__(self, project=None, path=None, settings=None):
         super().__init__()
+        self.setWindowIcon(QIcon(str(data_dir() / "icon.ico")))
         self.settings = settings or QSettings("RCSTestRange", "RCSTestRange")
         theme.set_theme(self.settings.value("theme", "dark"))
         self.p = project or Project()
@@ -157,6 +158,7 @@ class Window(QMainWindow):
             self.page().refresh()
         self.act(m, "Edge waves", lambda: flip("edges"), checked=self.p.calc["edges"])
         self.act(m, "Multiple bounces (slower)", lambda: flip("bounces"), checked=self.p.calc["bounces"])
+        self.act(m, "Heat and growth in fast flight", lambda: flip("heat"), checked=self.p.calc.get("heat", True))
         if gpu.device() is not None:
             self.act(m, f"Use the graphics card for bounces ({gpu.name()})", lambda: flip("gpu"), checked=self.p.calc.get("gpu", True))
 

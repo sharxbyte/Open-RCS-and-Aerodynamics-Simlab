@@ -71,7 +71,7 @@ class Site:
     bed_loss: float = 10.0                # dB lost at each seabed reflection, an assumption
     wind: float = 5.0                     # m/s, for background noise in the sea
     shipping: float = 0.5                 # 0 to 1, likewise
-    weather: dict = field(default_factory=lambda: dict(temp=15.0, humidity=58.0, rain=0.0, rain_top=3000.0))
+    weather: dict = field(default_factory=lambda: dict(temp=15.0, humidity=58.0, rain=0.0, rain_top=3000.0))      # and what else air.CLEAR holds
     reflect: bool = False                 # radar also bounces off the ground and sea
     ground: str = "Medium dry ground (ITU)"
     rough: float = 0.05                   # RMS height of small bumps on the ground, m

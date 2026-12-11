@@ -10,7 +10,12 @@ from .const import C0, EARTH_R_EFF, data_dir
 from .materials import library
 
 GROUNDS = ["Very dry ground (ITU)", "Medium dry ground (ITU)", "Wet ground (ITU)", "Concrete (ITU)"]
-CLEAR = dict(temp=15.0, humidity=58.0, rain=0.0, rain_top=3000.0)     # 58% at 15 C is the 7.5 g/m3 used by the ITU
+SIGHT = 23_000.0                      # m, how far one can see on a clear day
+HAZE_TOP = 1200.0                     # m, height over which haze thins to a third
+CEILING = 62.5                        # %, cover from which a cloud layer blocks the view. Aviation counts five eighths as a ceiling
+# 58% at 15 C is the 7.5 g/m3 used by the ITU. fog: how far one can see in it, 0 for none
+CLEAR = dict(temp=15.0, humidity=58.0, rain=0.0, rain_top=3000.0, fog=0.0, fog_top=200.0, cloud=None, cloud_base=500.0, cloud_top=1200.0,
+             cloud_water=.28, cloud_cover=100.0)
 
 
 @lru_cache(maxsize=None)
@@ -69,8 +74,61 @@ def rain_loss(f, rate, pol="V"):
     return k * rate ** a
 
 
+@lru_cache(maxsize=1)
+def clouds():
+    """{kind of cloud: its usual base, top (m), water (g/m3), cover (%) and drop size (m)}."""
+    return {r[0]: dict(cloud_base=float(r[1]), cloud_top=float(r[2]), cloud_water=float(r[3]), cloud_cover=float(r[4]), drops=float(r[5]) * 1e-6)
+            for r in _table("clouds")}
+
+
+def droplet_loss(f, temp_c=0.0):
+    """dB/km for each g/m3 of water in fog or cloud (ITU-R P.840-9, eqs. 2 to 10), up to 200 GHz."""
+    f, t = f / 1e9, 300 / (temp_c + 273.15) - 1
+    e0, e2 = 77.66 + 103.3 * t, 3.52
+    e1 = .0671 * e0
+    fp = 20.20 - 146 * t + 316 * t ** 2
+    fs = 39.8 * fp
+    im = f * (e0 - e1) / (fp * (1 + (f / fp) ** 2)) + f * (e1 - e2) / (fs * (1 + (f / fs) ** 2))
+    re = (e0 - e1) / (1 + (f / fp) ** 2) + (e1 - e2) / (1 + (f / fs) ** 2) + e2
+    return float(.819 * f / (im * (1 + ((2 + re) / im) ** 2)))
+
+
+def fog_water(sight):
+    """g/m3 in fog one can see `sight` m through, on the line between the two fogs given in ITU-R P.840-9, p. 2."""
+    return 0.0 if sight <= 0 else .5 * (50 / sight) ** (np.log(10) / np.log(6))
+
+
+def _shares(z1, z2, low, high):
+    """Share of a straight path between two heights that lies between low and high."""
+    a, b = np.minimum(z1, z2), np.maximum(z1, z2)
+    flat = b - a < 1e-6
+    return np.where(flat, (a >= low) & (a <= high), np.clip(np.minimum(b, high) - np.maximum(a, low), 0, None) / np.where(flat, 1, b - a))
+
+
+def light_loss(wave, z1, z2, length, weather=None):
+    """How far light of one wavelength is dimmed along a path, as a power of e (Kruse's rule for haze, as changed by Kim for fog).
+
+    Cloud that covers less than CEILING is taken to leave gaps to see through.
+    """
+    w = {**CLEAR, **(weather or {})}
+
+    def per_m(sight):
+        v = sight / 1000
+        q = 1.6 if v > 50 else 1.3 if v > 6 else .16 * v + .34 if v > 1 else v - .5 if v > .5 else 0.0
+        return 3.912 / sight * (wave / .55e-6) ** -q
+    a, b = sorted((max(z1, 0.0), max(z2, 0.0)))
+    thin = np.exp(-a / HAZE_TOP) if b - a < 1 else HAZE_TOP / (b - a) * (np.exp(-a / HAZE_TOP) - np.exp(-b / HAZE_TOP))
+    out = per_m(SIGHT) * length * thin
+    if w["fog"]:
+        out += per_m(w["fog"]) * length * float(_shares(a, b, 0.0, w["fog_top"]))
+    if w["cloud"] and w["cloud_cover"] >= CEILING:
+        drops = clouds().get(w["cloud"], dict(drops=1e-5))["drops"]
+        out += 1.5 * w["cloud_water"] * 1e-6 / drops * length * float(_shares(a, b, w["cloud_base"], w["cloud_top"]))
+    return float(out)
+
+
 def path_loss(f, z1, z2, length, weather=CLEAR, pol="V"):
-    """(clear-air loss, rain loss) in dB along straight paths between heights z1 and z2 in metres.
+    """(clear-air loss, loss in rain, fog and cloud) in dB along straight paths between heights z1 and z2 in metres.
 
     Air follows the standard atmosphere and water vapour halves every 1.4 km (a scale height of 2 km).
     """
@@ -84,7 +142,14 @@ def path_loss(f, z1, z2, length, weather=CLEAR, pol="V"):
     z = np.maximum(z1[..., None] + (z2 - z1)[..., None] * s, 0)
     gas = np.interp(z, h, g).mean(-1) * length / 1000
     wet = (z <= w["rain_top"]).mean(-1)
-    return gas, rain_loss(f, w["rain"], pol) * wet * length / 1000
+    lost = rain_loss(f, w["rain"], pol) * wet * length / 1000
+    if w["fog"]:
+        lost = lost + droplet_loss(f, w["temp"]) * fog_water(w["fog"]) * _shares(np.maximum(z1, 0), np.maximum(z2, 0), 0.0, w["fog_top"]) * length / 1000
+    if w["cloud"] and clouds().get(w["cloud"], dict(drops=0))["drops"] < 2e-5:             # ice hardly absorbs radar
+        cold = max(w["temp"] - .0065 * (w["cloud_base"] + w["cloud_top"]) / 2, -20.0)
+        lost = lost + (droplet_loss(f, cold) * w["cloud_water"] * w["cloud_cover"] / 100
+                       * _shares(z1, z2, w["cloud_base"], w["cloud_top"]) * length / 1000)
+    return gas, lost
 
 
 def sea_permittivity(f, t=10.0, s=35.0):

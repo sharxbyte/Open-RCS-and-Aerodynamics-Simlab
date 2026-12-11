@@ -1,0 +1,27 @@
+system,country,class,range_m,ceiling_m,guidance,status,source_url,location,note
+S-400 (40N6E missile),Russia,long,380000,30000,active radar,published,https://en.wikipedia.org/wiki/S-400_missile_system,Missile table,The infobox says 400 km
+S-500,Russia,long,500000,,active radar,published,https://en.wikipedia.org/wiki/S-500_missile_system,Text: planned range against aircraft,Planned figure. 600 km is against ballistic missiles
+HQ-9B,China,long,260000,50000,radar,published,https://en.wikipedia.org/wiki/HQ-9,Infobox,The height is the one given for the missile
+SM-6 (ship),United States,long,240000,34000,active radar,published,https://en.wikipedia.org/wiki/RIM-174_Standard_ERAM,Infobox,Others say up to 460 km
+Patriot (PAC-2 GEM),United States,long,160000,24000,radar,published,https://en.wikipedia.org/wiki/MIM-104_Patriot,Infobox and missile table,"The table marks both as estimates, but they are repeated everywhere, so no safety window is added"
+SAMP/T NG,France and Italy,long,150000,,active radar,published,https://en.wikipedia.org/wiki/SAMP/T,Infobox,Given as at least 150 km
+Buk-M3,Russia,medium,70000,35000,radar,published,https://en.wikipedia.org/wiki/Buk_missile_system,Missile table and text,
+David's Sling,Israel,medium,180000,,active radar,guess,https://en.wikipedia.org/wiki/David%27s_Sling,"Infobox, marked as an estimate",
+NASAMS 3 (AMRAAM-ER),Norway and United States,medium,60000,35700,active radar,published,https://en.wikipedia.org/wiki/NASAMS,Infobox,
+IRIS-T SLM,Germany,medium,40000,20000,infrared,published,https://en.wikipedia.org/wiki/IRIS-T,"Text, variants in June 2024",Guided by radar until near the target. Taken as infrared for the last part
+Pantsir-SM,Russia,short,40000,15000,radar,published,https://en.wikipedia.org/wiki/Pantsir_missile_system,Text,Height of the Pantsir-S1
+Pantsir-S1,Russia,short,20000,15000,radar,published,https://en.wikipedia.org/wiki/Pantsir_missile_system,Text,
+Tor-M2,Russia,short,16000,10000,radar,published,https://en.wikipedia.org/wiki/Tor_missile_system,Text,
+Mistral 3,France,shoulder,8000,6000,infrared,published,https://en.wikipedia.org/wiki/Mistral_(missile),Infobox,
+Starstreak II,United Kingdom,shoulder,7000,7000,optical,published,https://en.wikipedia.org/wiki/Starstreak,Infobox,Given as more than 7 km. The gunner keeps a laser on the target
+Verba,Russia,shoulder,6500,4500,infrared,published,https://en.wikipedia.org/wiki/9K333_Verba,Infobox,
+Igla-S,Russia,shoulder,6000,3500,infrared,published,https://en.wikipedia.org/wiki/9K38_Igla,Infobox,
+Stinger,United States,shoulder,4830,,infrared,published,https://en.wikipedia.org/wiki/FIM-92_Stinger,Infobox,No height on that page
+SeaRAM (Block 2 missile),United States,turret,10000,,infrared,published,https://en.wikipedia.org/wiki/RIM-116_Rolling_Airframe_Missile,Text,Homes on the target's radar or its heat
+Type 1130 (gun),China,turret,4000,,radar,published,https://en.wikipedia.org/wiki/Type_1130_CIWS,"Infobox, 3 to 4 km against aircraft",
+Pantsir guns,Russia,turret,4000,,radar,published,https://en.wikipedia.org/wiki/Pantsir_missile_system,Text,
+Goalkeeper (gun),Netherlands,turret,2000,,radar,published,https://en.wikipedia.org/wiki/Goalkeeper_CIWS,"Infobox, effective range",
+Phalanx and C-RAM (gun),United States,turret,1486,,radar,published,https://en.wikipedia.org/wiki/Phalanx_CIWS,"Infobox, effective range",The shells reach 5.5 km
+Iron Beam,Israel,laser,10000,,laser,published,https://en.wikipedia.org/wiki/Iron_Beam,Text,"Given as up to 10 km, against rockets and drones"
+DragonFire,United Kingdom,laser,3400,,laser,guess,https://en.wikipedia.org/wiki/DragonFire_(weapon),Text: targets hit at up to 2.1 miles,The real range is classified
+Lite Beam,Israel,laser,2000,,laser,published,https://en.wikipedia.org/wiki/Iron_Beam,Text,"10 kW, against drones"

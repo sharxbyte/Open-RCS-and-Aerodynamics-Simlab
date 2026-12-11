@@ -11,11 +11,11 @@ from PySide6.QtGui import QBrush, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog, QLineEdit,
                                QListWidget, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import cad, design, presets, sparam
+from .. import cad, design, flight, hot, presets, sparam
 from ..const import C0
-from ..materials import AIR, PEC, import_table
+from ..materials import AIR, PEC, THERMAL, import_table
 from ..model import (IMPORT_TYPES, KNOWN_UNIT, SHAPES, UNITS, areas, both_faces, both_moves, both_nodes, delete_faces, edge_chain, extrude, face_geometry,
-                     find_symmetry, finer, import_model, join_parts, merge_close, merge_nodes, mirror_half, morph, new_shape, refine, repair,
+                     find_symmetry, finer, import_model, join_parts, merge_close, merge_nodes, mirror_half, morph, new_shape, put_inside, refine, repair,
                      round_edges, round_some, sharp_edges, solid_of, tidy, tile_map, whole_parts)
 from ..openings import body_of, build as cut_openings, painted, scaled, through
 from ..project import under_water
@@ -32,6 +32,9 @@ NAMES = {"cut-off pyramids": "Pyramids, cut off", "random": "Random, repeating",
 LOOKS = direction(np.arange(0, 360, 15.0) + .7, 0)       # for the quick figure while dragging
 
 
+THERMAL_WORDS = {n: (words, unit) for n, words, unit in THERMAL.values() if n not in ("density", "emissivity", "conductivity_ratio", "permittivity_ratio")}
+
+
 class ModelTab(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -45,6 +48,7 @@ class ModelTab(QWidget):
         self.quick = None
         self.stack_i, self.layer_i = 0, None
         self.detail = 0
+        self.fast_height = 11000.0
         self.drag = None
         self.body, self._body_key = None, None
         self.framed = None
@@ -651,7 +655,13 @@ class ModelTab(QWidget):
             def join():
                 oid = o.value()
                 self.edit("Join with model", lambda x, *_: join_parts(x, [body_of(self.p.model(oid))]))
-            P.add(row(button("Join with", join), o))
+
+            def inside():
+                oid = o.value()
+                self.edit("Put inside", lambda x, *_: put_inside(x, body_of(self.p.model(oid))))
+            P.add(row(button("Join with", join, "One solid, with the inside gone"),
+                      button("Put inside", inside, "Keeps the other model as a separate part with its own layers, where it stands. Radar reaches it through a see-through "
+                             "shell, such as cardboard with nothing behind it. A solid becomes a mesh"), o))
         r = Number(m.size() * .02, "mm", 1000, 1e-3, 1e6, 3)
         P.add(row(button("Round edges", lambda: self.edit("Round edges", lambda x, *_: round_edges(x, r.value() / 1000)),
                          "Rounds every outward edge of a closed solid"), r))
@@ -803,6 +813,7 @@ class ModelTab(QWidget):
             P.add(row(button("Search for a design…", self.find_design, "Find layers that reflect least, within limits you set"),
                       *([button("Plots…", self.plots, "Reflected, transmitted and absorbed power")] if self.s.layers else [])))
             self.preset_notes(P)
+            self.fast_flight(P)
             self.covering(P)
 
     def preset_notes(self, P):
@@ -870,7 +881,7 @@ class ModelTab(QWidget):
         elif t == opts[1]:
             s = replace(self.s, name=t)
         else:
-            s = Stack(t, AIR if "glass" in t.lower() else PEC, preset_stacks()[t])
+            s = Stack(t, AIR if "glass" in t.lower() or "see-through" in t.lower() else PEC, preset_stacks()[t])
         self.add_stack(s)
 
     def add_stack(self, s):
@@ -1001,6 +1012,12 @@ class ModelTab(QWidget):
             if m.has_sound():
                 lines.append(f"Shear waves: {m.shear_speed:,.0f} m/s" if m.shear_speed else "Shear wave speed: <b>missing</b>, so it is treated as a fluid")
             lines.append(f"Crushes at {m.crush_pa / 1e6:.3g} MPa, about {m.crush_pa / 1025 / 9.81:,.0f} m deep" if m.crush_pa else "Crush pressure: <b>missing</b>")
+        if m.thermal:
+            show = [f"{THERMAL_WORDS[k][0].lower()} {m.hot(k):.4g} {THERMAL_WORDS[k][1]}".strip() for k in THERMAL_WORDS if k in m.thermal]
+            lines.append("At 20 °C: " + ", ".join(show))
+            reach = max((t for v in m.thermal.values() for t, _ in v if t is not None), default=None)
+            if reach and reach > 50:
+                lines.append(f"Values by temperature reach {reach:.0f} °C")
         if not m.has_heat() and not m.is_pec and m.name != AIR:
             lines.append("Heat values: <b>missing</b>, so the Report cannot show temperature through this stack")
         P.add(label("<br>".join(lines), "muted"))
@@ -1025,6 +1042,97 @@ class ModelTab(QWidget):
             t = rozanov_thickness(.8 * f, 1.25 * f, 20)
             P.add(label(f"For reference: no non-magnetic absorber on metal can hold −20 dB from {.8 * f / 1e9:.3g} to "
                         f"{1.25 * f / 1e9:.3g} GHz if it is thinner than {t * 1000:.2g} mm.", "muted"))
+        self.fast_flight(P)
+
+    def fast_flight(self, P):
+        """Finish, body skin and bond, and the speeds this stack lasts at."""
+        s, m, lib = self.s, self.m, self.p.mats()
+        if under_water(self.p, self.mid):
+            return
+        air = flight.settings(m)
+
+        def put_air(k):
+            def f(v):
+                self.win.begin("Change body", f"{self.mid}{k}")
+                self.put(replace(self.m, air={**(self.m.air or {}), k: v}))
+                QTimer.singleShot(0, self.build)
+            return f
+        P.head("Fast flight")
+        if s.base == PEC:
+            solid = sorted(k for k, x in lib.items() if x.thermal and not x.is_pec and k != AIR)
+            metals = [k for k in solid if lib[k].fits and not lib[k].points and "(ITU)" not in k]
+            P.field("Body's skin", Choice([("Not chosen", None)] + [(k, k) for k in metals + [k for k in solid if k not in metals]], air["skin"], put_air("skin"))).setToolTip(
+                "What the whole body is made of under its layers. It decides how far the body grows as it warms. "
+                "The body itself is taken to be built for its speed, so only its layers are checked for failure")
+            if air["skin"]:
+                P.field("Thickness of the skin", Number(air["skin_thick"], "mm", 1000, .01, 1000, 3, fn=put_air("skin_thick")))
+        F = hot.finishes()
+        known = next((k for k, v in F.items() if s.rough is not None and abs(v - s.rough) < 1e-6 * v), None)
+        now = "assumed" if s.rough is None else known or "own"
+
+        def finish(k):
+            self.put_stack(replace(self.s, rough=None if k == "assumed" else hot.finish(self.s) * 1.0001 if k == "own" else F[k]), "Change finish")
+            QTimer.singleShot(0, self.build)
+
+        def finish_as(v):
+            self.put_stack(replace(self.s, rough=v), "Change finish")
+            QTimer.singleShot(0, self.build)
+        P.field("Surface finish", Choice([("Smooth paint (assumed)", "assumed")] + [(k, k) for k in F] + [("Own roughness", "own")], now, finish)).setToolTip(
+            "Rough surfaces drag more air along and warm faster")
+        if now == "own":
+            kinds = hot.scale()
+            mid = lambda x: float(np.sqrt(x[1] * x[2]))
+            um = lambda v: f"{v * 1e6:,.3g}"
+            P.field("Feels like", Choice([(f"{x[0]}: {um(x[1])} to {um(x[2])} µm" + (" (guess)" if x[3] else ""), x[0]) for x in kinds], hot.like(s.rough),
+                                         lambda k: finish_as(next(mid(x) for x in kinds if x[0] == k)))).setToolTip("Everyday surfaces, from fine to coarse, with the size of their grains")
+            P.field("Size of the grains", Number(s.rough, "µm", 1e6, 0, 5000, 2, fn=finish_as)).setToolTip(
+                "Sand grains that slow the air as much. About 6.5 times the average roughness Ra, or 5.3 times the RMS roughness")
+        coat, bumps, both = hot.finish(s), hot.relief(s), hot.grain(s)
+        say = lambda v: f"like {hot.like(v)[0].lower() + hot.like(v)[1:]}, average roughness (Ra) {v / hot.RA * 1e6:.2g} µm, grade {hot.grade(v)}"
+        P.add(label(f"The surface is {say(both)}." if bumps < .2 * coat else
+                    f"With its pattern, the surface slows the air {say(both)}. The finish alone is {say(coat)}.", "muted"))
+        if s.layers:
+            def bond(v, name=None):
+                self.put_stack(replace(self.s, bond=v or None, glue=name), "Change bond", "bond")
+                QTimer.singleShot(0, self.build)
+
+            def pick(k):
+                bond(hot.held_by(self.s, hot.ROOM, hot.ROOM).energy if k == "own" else None, None if k in ("own", "best") else k)
+            G = hot.glues()
+            P.field("Glue", Choice([("Best for the temperature", "best")] + [(g.name, g.name) for g in G] + [("Own", "own")],
+                                   "own" if s.bond is not None else s.glue if s.glue in {g.name for g in G} else "best", pick)).setToolTip(
+                "Best for the temperature takes the first glue that bears the temperatures of the flight. The glue does not change the echo")
+            if s.bond is not None:
+                P.field("Energy to peel a layer", Number(s.bond, "J/m²", 1, .1, 1e6, 1, fn=bond)).setToolTip("From a peel or fracture test of the glue")
+            else:
+                P.add(label("\n".join(f"• {g.name}: {g.kind[0].lower() + g.kind[1:]}. From {g.low:.0f} to {g.high:.0f} °C, {g.energy:,.0f} J/m² to peel." for g in G), "muted"))
+
+        def height(v):
+            self.fast_height = v
+            QTimer.singleShot(0, self.build)
+        P.field("Checked at a height of", Number(self.fast_height, "m", 1, 0, 30000, 0, 1000, height))
+        use = m.face_stack == self.stack_i
+        if use.any() and self.stack_i not in hot.places(m):
+            P.add(label("This stack is on a part inside a closed shell, where no wind heats it.", "muted"))
+            return
+        place = None if use.any() else hot.Place(.1 * max(m.size(), .01), 0.0)
+        try:
+            x = hot.limits(m, self.stack_i, lib, self.fast_height, air["warmer"], place)
+            each = hot.with_each_glue(m, self.stack_i, lib, self.fast_height, air["warmer"], place) if s.layers and s.bond is None and not s.special() else []
+        except ValueError as e:
+            P.add(label(str(e), "warn"))
+            return
+        text, ok = hot.verdict(x)
+        P.add(label(text + ".", None if ok else "warn"))
+        for f in x.first:
+            P.add(label(f.text() + ".", "warn"))
+        if each:
+            P.add(label("With each glue:\n" + "\n".join(f"• {g.name}: {(v := hot.verdict(y)[0])[0].lower() + v[1:]}." for g, y in each), "muted"))
+        if x.lacking:
+            P.add(label("Missing values: " + "; ".join(f"{a}: {', '.join(b)}" for a, b in x.lacking.items()) + ".", "warn"))
+        rows = list(dict.fromkeys(x.notes)) + ["Steady flight, nose first, at the hottest place this stack covers" if use.any() else "This stack is not on the model yet, so a place near the nose is assumed",
+                                               "Paths on the Test Range are checked second by second"]
+        P.add(label("\n".join("• " + n + "." for n in rows), "muted"))
 
     def material_dialog(self):
         d = MaterialDialog(self, self.p.mats()[self.s.layers[self.layer_i].material], self.freq())

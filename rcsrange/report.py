@@ -8,11 +8,12 @@ from math import factorial
 
 import numpy as np
 
+from . import hot
 from .const import C0
 from .heat import missing, warm
 from .materials import PEC, emissivity, library
 from .physics import SEAWATER_DENSITY, band_emission, temperature_rise
-from .project import Project
+from .project import Project, need_waterproof
 from .rcs import Body, dbsm, direction, scatter
 from .simulate import Cancelled
 from .stack import Stack, flat_response
@@ -64,6 +65,8 @@ def make(p: Project, model_id, freq, sonar=False, pol="V", sector="All round", e
     m = p.model(model_id)
     if m is None:
         raise ValueError("Choose a model first")
+    if sonar:
+        need_waterproof(p, m)
     body, az = Body.of(m), looks(sector, n)
     d = direction(az, elevation)
     c = p.sound_speed() if sonar else C0
@@ -131,6 +134,7 @@ def make(p: Project, model_id, freq, sonar=False, pol="V", sector="All round", e
         plain = [Stack()] * len(m.stacks)
         reshape = float(dbsm(calc([Stack()], Body.of(first)).mean()) - dbsm(calc(plain).mean()))
     heat = [] if sonar else _heat(p, m, used, freq, density)
+    fast = [] if sonar else _fast(p, m, used)
     warn = list(res.warnings)
     warn.append(f"Angles are {az[1] - az[0]:.2g}° apart, so a narrow peak between two of them can be missed")
     if sonar:
@@ -141,7 +145,7 @@ def make(p: Project, model_id, freq, sonar=False, pol="V", sector="All round", e
         progress(1.0)
     return dict(model=m.name, model_id=m.id, freq=freq, sonar=sonar, pol=pol, sector=sector, elevation=elevation, az=az,
                 sigma=res.sigma, bare=bare, mean=float(res.sigma.mean()), peak=float(res.sigma.max()),
-                bare_mean=float(bare.mean()), total_db=total, rows=rows, reshape_db=reshape, heat=heat,
+                bare_mean=float(bare.mean()), total_db=total, rows=rows, reshape_db=reshape, heat=heat, fast=fast,
                 density=density, methods=res.methods, warnings=sorted(set(warn)))
 
 
@@ -156,6 +160,21 @@ def surface_emissivity(stack, mats=None):
     if m is not None and m.emissivity:
         return m.emissivity, m.source
     return emissivity(name)
+
+
+def _fast(p, m, used):
+    """What long, fast flight does to each stack, at sea level and at 11 km."""
+    out, at = [], hot.places(m)
+    for i in (i for i in used if i in at):
+        for h in (0.0, 11000.0):
+            x = hot.limits(m, i, p.mats(), h, 0.0, at[i][0])
+            text, ok = hot.verdict(x)
+            s = m.stacks[i]
+            each = [] if not s.layers or s.bond or s.special() else [dict(glue=g.name, verdict=hot.verdict(y)[0]) for g, y in hot.with_each_glue(m, i, p.mats(), h, 0.0, at[i][0])]
+            held = None if not s.layers or s.special() else "own" if s.bond else s.glue or "best for the temperature"
+            out.append(dict(stack=s.name, height=h, glue=held, glues=each, verdict=text, ok=ok, failures=[f.text() for f in x.first],
+                            missing="; ".join(f"{a}: {', '.join(b)}" for a, b in x.lacking.items()), notes=list(dict.fromkeys(x.notes))))
+    return out
 
 
 def _heat(p, m, used, freq, density):
@@ -176,8 +195,8 @@ def _heat(p, m, used, freq, density):
                 w = warm(s, freq, S, mats=p.mats())
                 row.update(rise=float(w.steady[-1]), time=w.t, depth=w.z, through=w.rise, steady=w.steady, layer_of=w.layer, settle=w.settle)
             if e:
-                hot = 293.15 + row["rise"]
-                row["infrared"] = {k: band_emission(hot, *b, emissivity=e[0]) - band_emission(293.15, *b, emissivity=e[0]) for k, b in BANDS.items()}
+                warm_to = 293.15 + row["rise"]
+                row["infrared"] = {k: band_emission(warm_to, *b, emissivity=e[0]) - band_emission(293.15, *b, emissivity=e[0]) for k, b in BANDS.items()}
                 row["emissivity"], row["infrared_source"] = e
             out.append(row)
     return out
@@ -212,6 +231,13 @@ def to_csv(r, path):
                 ir = x.get("infrared") or {}
                 w.writerow([x["stack"], x["name"], round(100 * x["absorbed"], 3)] + [f"{x[k]:.5g}" if k in x else "" for k in ("rise", "per", "settle")]
                            + [f"{ir[k]:.5g}" if k in ir else "" for k in BANDS])
+            w.writerow([])
+        if r.get("fast"):
+            w.writerow(["stack", "height_m", "speeds", "first_failures", "missing_values"])
+            for x in r["fast"]:
+                w.writerow([x["stack"], x["height"], x["verdict"], " | ".join(x["failures"]), x["missing"]])
+                for g in x.get("glues") or []:
+                    w.writerow([f"{x['stack']}, held by {g['glue']}", x["height"], g["verdict"], "", ""])
             w.writerow([])
         w.writerow(["azimuth_deg", unit + "_treated", unit + "_bare", "m2_treated", "m2_bare"])
         for a, s, b in zip(r["az"], r["sigma"], r["bare"]):
@@ -253,6 +279,7 @@ def to_html(r, path):
                    + (f", 95% after {x['settle']:.3g} s" if "settle" in x else "") + "</td>"
                    + "".join(f"<td>{('%+.3g W/m²' % x['infrared'][k]) if 'infrared' in x else ('Emissivity missing' if 'rise' in x else '')}</td>" for k in BANDS) + "</tr>"
                    for x in r["heat"])
+    fast = "".join(f"<tr><td>{e(x['stack'])}</td><td>{x['height']:.0f} m</td><td>{e('. '.join([x['verdict'], *x['failures'], *(f"With {g['glue']}: {g['verdict'][0].lower() + g['verdict'][1:]}" for g in x.get('glues') or [])]))}</td><td>{e(x['missing'])}</td></tr>" for x in r.get("fast") or [])
     less = 100 * (1 - r["mean"] / r["bare_mean"]) if r["bare_mean"] else 0
     area = "" if r["sonar"] else f"<br>{r['mean']:.3g} m²"
     doc = f"""<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Mitigation report: {e(r['model'])}</title>
@@ -268,6 +295,7 @@ svg{{width:100%;font-size:11px;fill:#55616d}}.k{{display:flex;gap:2.5rem;flex-wr
 <table><tr><th>Stack</th><th>Layer</th><th>Share, dB</th><th>Share</th><th>Material, dB</th><th>Geometry, dB</th><th>If removed, dB</th></tr>{rows}</table>
 <p>Shares add up to the total. The “if removed” figures do not, because layers affect each other. A negative share makes the echo stronger.</p>{reshape}
 {'<h2>Absorbed power and heating</h2><table><tr><th>Stack</th><th>Layer</th><th>Absorbed, straight on</th><th>Steady warming</th><th>Extra infrared, 3–5 µm</th><th>Extra infrared, 8–14 µm</th></tr>' + heat + '</table>' if heat else ''}
+{'<h2>Fast flight</h2><table><tr><th>Stack</th><th>Height</th><th>Speeds it lasts at</th><th>Missing values</th></tr>' + fast + '</table>' if fast else ''}
 <h2>Methods and warnings</h2><ul>{''.join(f'<li>{e(x)}</li>' for x in r['methods'] + r['warnings'])}</ul></html>"""
     with open(path, "w", encoding="utf-8") as f:
         f.write(doc)

@@ -54,6 +54,7 @@ def test_only_the_detailed_method_above_mach_07(wind):
     assert "Detailed (shock waves)" in [c.itemText(i) for c in wind.top.findChildren(Choice) for i in range(c.count())]
     wind.put("mach")(.85)
     spin(.1)
+    spin(.05)                                                    # new controls appear on the next pass of the event loop
     kinds = [c.itemText(i) for c in wind.top.findChildren(Choice) if c.isVisibleTo(wind.top) for i in range(c.count())]
     assert "Quick (seconds)" not in kinds and "Detailed (shock waves)" in kinds
     assert "shock waves that follow" in words(wind.top) and "million cells" in words(wind.top) and "GB" in words(wind.top)

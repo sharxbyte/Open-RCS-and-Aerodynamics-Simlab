@@ -870,6 +870,43 @@ def join_parts(m: Model, others=()):
     return _carry(big, t)
 
 
+def put_inside(m: Model, other: Model):
+    """Both models in one, where they stand, as separate parts that keep their own stacks. The result is a mesh."""
+    if len(other.V) == 0:
+        return m
+    return m.edited(V=np.vstack([m.V, other.V]), F=np.vstack([m.F, other.F + len(m.V)]), locked=np.concatenate([m.locked, other.locked]),
+                    face_stack=np.concatenate([m.face_stack, other.face_stack + len(m.stacks)]), face_dir=np.concatenate([m.face_dir, other.face_dir]),
+                    stacks=[*m.stacks, *other.stacks])
+
+
+def pieces(m: Model):
+    """Number of the separate part each face belongs to. Parts are separate when they share no node."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    i, j = m.F[:, [0, 1]].ravel(), m.F[:, [1, 2]].ravel()
+    return connected_components(coo_matrix((np.ones(len(i)), (i, j)), (len(m.V),) * 2), directed=False)[1][m.F[:, 0]]
+
+
+def enclosed(m: Model):
+    """Which faces belong to a part that sits wholly inside another closed part, where no wind reaches."""
+    lab, out = pieces(m), np.zeros(len(m.F), bool)
+    if lab.max(initial=0) == 0:
+        return out
+    ids = np.unique(lab)
+    if len(ids) > 200:                                 # loose triangles, not parts
+        return out
+    P = {i: m.V[np.unique(m.F[lab == i])] for i in ids}
+    for i in ids:
+        for j in ids:
+            if i == j or (P[i].min(0) < P[j].min(0)).any() or (P[i].max(0) > P[j].max(0)).any():
+                continue
+            shell = trimesh.Trimesh(m.V, m.F[lab == j], process=False)
+            if shell.is_watertight and shell.contains(P[i][:: max(1, len(P[i]) // 200)]).all():
+                out |= lab == i
+                break
+    return out
+
+
 def tidy(m: Model, edge):
     """Even out a stretched mesh: split long edges, join nodes that crowd together, and turn badly placed edges.
 

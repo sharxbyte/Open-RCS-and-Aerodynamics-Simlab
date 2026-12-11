@@ -32,6 +32,9 @@ class MaterialDialog(QDialog):
              ("shear_loss", "Shear wave loss", "dB per wavelength", 1, 100, 3), ("crush_pa", "Crush pressure", "MPa", 1e-6, 1e5, 4),
              ("heat_k", "Heat conductivity", "W/mK", 1, 5000, 4), ("heat_c", "Heat capacity", "J/kgK", 1, 20_000, 1),
              ("emissivity", "Infrared emissivity", "", 1, 1, 3))
+    HOT = (("expansion", "Expansion", "millionths/°C", 1000, 3), ("modulus", "Stiffness", "GPa", 2000, 5), ("poisson", "Poisson's ratio", "", .499, 3),
+           ("yield", "Yield strength", "MPa", 1e5, 2), ("strength", "Breaking strength", "MPa", 1e5, 2), ("elongation", "Stretch at break", "%", 5000, 2),
+           ("limit", "Highest working temperature", "°C", 4000, 0), ("soften", "Softens at", "°C", 4000, 0), ("melt", "Melts at", "°C", 4000, 0))
 
     def __init__(self, parent, m: Material, f):
         super().__init__(parent)
@@ -56,6 +59,10 @@ class MaterialDialog(QDialog):
             P.field(t, self.r[k]).setEnabled(self.table is None)
         P.head("Other values. 0 means unknown")
         self.x = {k: P.field(t, Number(getattr(m, k) or 0.0, unit, s, 0, hi, dig)) for k, t, unit, s, hi, dig in self.EXTRA}
+        P.head("Heat and strength, at 20 °C. 0 means unknown")
+        self.h = {k: P.field(t, Number(m.hot(k) or 0.0, unit, 1, 0, hi, dig)) for k, t, unit, hi, dig in self.HOT}
+        if any(len(v) > 1 for v in m.thermal.values()):
+            P.add(label(f"Values of {m.name} at other temperatures are kept for every figure you do not change.", "muted"))
         P.add(label("For sonar, a layer with a shear wave speed is treated as a solid, and one without as a fluid.", "muted"))
         self.water = P.field("In water", Choice(WATER, m.water if m.water in WATER else "not rated"))
         _ok(self, v, "Add")
@@ -66,11 +73,22 @@ class MaterialDialog(QDialog):
             return None
         g = {k: w.value() / w.k for k, w in self.r.items()}
         keep = self.table is not None and self.table.isChecked()
+        typed = {k: (w.value() / w.k) or None for k, w in self.x.items()}
+        hot = {}
+        for k, v in {**typed, **{k: w.value() or None for k, w in self.h.items()}}.items():
+            was = self.old.hot(k)
+            if k in self.old.thermal and v is not None and abs(v - was) <= 1e-3 * abs(was) + 1e-9:
+                hot[k] = list(self.old.thermal[k])
+            elif k in self.h and v is not None:
+                hot[k] = [(None, v)]
+        for k in ("expansion_through", "conductivity_ratio", "permittivity_ratio"):
+            if k in self.old.thermal and (k != "expansion_through" or hot.get("expansion") == self.old.thermal.get("expansion")) and (keep or k == "expansion_through"):
+                hot[k] = list(self.old.thermal[k])
         e = g["e"] if abs(g["e"]) > 1e-6 else 1e-6
         return Material(n, list(self.old.points) if keep else [(g["f"], e, g["t"] * (1 if e > 0 else -1), g["u"], g["uu"])],
                         list(self.old.fits) if keep else [], custom=True, status="custom", water=self.water.value(),
                         source=self.source.text().strip() or ("Entered by the user" + (f"; radar table from {self.old.source}" if keep else "")),
-                        **{k: (w.value() / w.k) or None for k, w in self.x.items()})
+                        thermal=hot, **typed)
 
 
 class BoardDialog(QDialog):

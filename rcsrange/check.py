@@ -16,7 +16,7 @@ def run(online=False):
     bad = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         os.environ["RCSRANGE_USER"] = d
-        for f in (_tables, _models, _solids, _scatter, _card, _studies, _openings, _heat_map, _wind, _maps, _report, _window) + ((_online,) if online else ()):
+        for f in (_tables, _models, _solids, _scatter, _card, _studies, _openings, _heat_map, _wind, _hot, _defences, _maps, _report, _window) + ((_online,) if online else ()):
             try:
                 print(f"ok    {f.__name__[1:]}: {f(Path(d))}", flush=True)
             except Exception:
@@ -192,10 +192,18 @@ def _window(d):
 def _openings(d):
     from . import openings
     from .model import new_shape
-    from .stack import preset_stacks
+    from .stack import Layer, Stack, preset_stacks
     m = openings.build(new_shape(1, "Box"), [openings.new_feature("Window", (.25, 0, 0), (1, 0, 0), wide=.1, high=.1)])
     assert len(m.features) == 1 and (m.opens >= 0).any() and m.mesh().is_watertight
-    return f"a window cut into a box, and {len(preset_stacks())} layer presets"
+    from dataclasses import replace
+    from .materials import AIR
+    from .model import put_inside
+    from .rcs import Body, direction, scatter
+    card = Stack("Card", AIR, [Layer("Cardboard, corrugated", 4e-3)])
+    shell, motor = [replace(new_shape(1, "Box", length=s, width=s, height=s), stacks=[k]).edited() for s, k in ((.5, card), (.2, Stack()))]
+    both, empty = [scatter(Body.of(x), 10e9, direction(0, 0), bounces=False).sigma[0] for x in (put_inside(shell, motor), shell)]
+    assert both != empty, "radar did not pass the cardboard"
+    return f"a window cut into a box, metal seen through cardboard, and {len(preset_stacks())} layer presets"
 
 
 def _heat_map(d):
@@ -223,6 +231,33 @@ def _wind(d):
         g, _ = flow.solve(b, 0, 2.0, cells=2e4, steps=200, slab=.02, card=True)
         assert abs(g.drag - r.drag) < .02 * abs(r.drag), (g.drag, r.drag)
     return f"section lift {top:.2f} at 8 degrees, and both airflow methods run"
+
+
+def _hot(d):
+    from . import hot
+    from .materials import library
+    from .model import new_shape
+    from .stack import Layer, Stack
+    m = new_shape(1, "Box")
+    m.stacks, m.air = [Stack("Coat", layers=[Layer("PTFE", 1e-3)])], dict(skin="Nickel alloy Inconel 718", skin_thick=2e-3)
+    x = hot.limits(m, 0, library(), 11000)
+    s = hot.along(m, library(), [0, 120.0], [300.0, 900.0], [11000.0, 11000.0])[0]
+    assert x.first and s.failures and s.failures[0].time > 0 and s.growth[-1] > 0
+    return f"a PTFE coat lasts to Mach {x.ranges[-1][1]:.2f}, and fails {s.failures[0].time:.0f} s into a fast flight"
+
+
+def _defences(d):
+    from . import air, defence
+    from .project import demo
+    from .simulate import run
+    S, M, C = defence.systems(), defence.missions(), air.clouds()
+    p = demo()
+    p.sim.update(samples=8)
+    p.add_item("defence", 3000.0, 2000.0)
+    p.site.weather.update(fog=300.0, cloud=next(iter(C)))
+    a = run(p)["answers"]
+    assert len(S) > 20 and len(M) > 5 and len(C) > 3 and len(a) == 2
+    return f"{len(S)} defence systems, {len(M)} kinds of mission, {len(C)} clouds, and a run in fog"
 
 
 def _online(d):

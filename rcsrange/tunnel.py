@@ -10,9 +10,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from . import flight, flow, openings, section, thrust
+from . import flight, flow, hot, openings, section, thrust
 from . import wind as W
 from .const import C0
+from .materials import library
 
 KNOT = flight.KNOT
 # typical speed (Mach) and height (m) for each kind of flight, inside the ranges of data/aircraft/speeds.csv
@@ -24,7 +25,7 @@ ENVELOPE = (.15, .2, .3, .45, .6, .7)
 
 def outside(m):
     """The surface the air sees."""
-    b = openings.body_of(m) if m.features else m
+    b = openings.outside(m)
     return b.V, b.F
 
 
@@ -68,7 +69,12 @@ def _plain(r):
     return out
 
 
-def run(m, o, progress=None, stop=None, gpu=True):
+def dressed(m, body, mach, height, warmer=0.0, mats=None):
+    """The body with the surface finish and skin temperatures of its layers, for the friction."""
+    return hot.dress(body, m, mats or library(), mach, W.atmosphere(height, warmer))
+
+
+def run(m, o, progress=None, stop=None, gpu=True, mats=None):
     """Airflow over a model. o: mach, alpha, beta, height, warmer, method, detail, curve (True for a range of angles)."""
     s = flight.settings(m)
     air = W.atmosphere(o["height"], o.get("warmer", 0.0))
@@ -77,7 +83,7 @@ def run(m, o, progress=None, stop=None, gpu=True):
     tick = progress or (lambda x: None)
     angles = [o["alpha"]]
     if method == "Quick":
-        b = W.prepare(V, F, W.PANELS[o["detail"]])
+        b = dressed(m, W.prepare(V, F, W.PANELS[o["detail"]]), mach, o["height"], o.get("warmer", 0.0), mats)
         re = max(W.reynolds(air, max(mach, .01), b.chord), 1e4)
         q = W.Quick(b, mach, None, stop)
         tick(.4)
@@ -91,7 +97,7 @@ def run(m, o, progress=None, stop=None, gpu=True):
                 tick(.4 + .5 * (i + 1) / len(flight.ALPHAS))
         air_lines, jumps = surface_lines(b, main.flow), np.zeros((0, 3))
     else:
-        b = whole(V, F)
+        b = dressed(m, whole(V, F), mach, o["height"], o.get("warmer", 0.0), mats)
         re = max(W.reynolds(air, mach, b.chord), 1e4)
         angles += [a for a in CURVE if a != o["alpha"]] if o["curve"] else []
         rows = []
@@ -107,11 +113,14 @@ def run(m, o, progress=None, stop=None, gpu=True):
     notes = list(dict.fromkeys(([why] if why else []) + main.note + [n for r in rows for n in r.note]))
     if s["controls"] and method == "Detailed" and any(k.angle for k in s["controls"]):
         notes.append("Control surfaces are drawn straight in the detailed method. Their effect is in the quick method only")
+    if method == "Detailed":
+        notes.append("The detailed method counts friction as drag only, so its lift is a few percent too high")
     if m.features:
         notes.append("Openings are closed over, and air does not enter the ducts")
     if o["alpha"] > top:
         notes.append(f"This angle is past the estimated stall at {top:.0f}°, so the lift shown is too high")
     d = _plain(main)
+    d["friction"] = hot.friction_table(m, b, mats or library(), max(mach, .01), air)
     d.update(model=m.name, height=o["height"], speed=mach * air.a, q=float(.5 * air.rho * (mach * air.a) ** 2), re=float(re), area=b.area, span=b.span,
              chord=b.chord, centre=b.centre.tolist(), V=b.V.astype(np.float32), F=b.F.astype(np.int32), cp=main.cp.astype(np.float32),
              lines=air_lines, shocks=jumps.astype(np.float32), notes=notes, stall=top, stall_how=how, tails=b.V[b.tails[:, :2]].astype(np.float32),
@@ -290,7 +299,7 @@ def nose_study(P, chord, f, pol="V", re=6e6, mach=.2, radii=None, progress=None,
 
 # ---------------------------------------------------------------- flight
 
-def fly(m, o, kind, curve=None, progress=None, stop=None):
+def fly(m, o, kind, curve=None, progress=None, stop=None, mats=None):
     """Flight figures. kind: powered, gliding or hover. o as in run, with ground for the height above the ground in a hover."""
     s = flight.settings(m)
     if s["mass"] <= 0:
@@ -299,7 +308,7 @@ def fly(m, o, kind, curve=None, progress=None, stop=None):
     V, F = outside(m)
     if kind == "hover":
         j = thrust.balance(m, o["height"], 0.0, o.get("warmer", 0.0))
-        b = W.prepare(V, F, 600)
+        b = dressed(m, W.prepare(V, F, 600), .2, o["height"], o.get("warmer", 0.0), mats)
         h = flight.hover(m, s["mass"], s["cg"], b.centre, j, o["ground"])
         low = [flight.hover(m, s["mass"], s["cg"], b.centre, j, g) for g in np.linspace(.2, 6, 13) * b.chord]
         t = flight.table(b, min(.2, W.QUICK_MACH), s["controls"], o["height"], progress, stop)
@@ -308,7 +317,7 @@ def fly(m, o, kind, curve=None, progress=None, stop=None):
                     why=h["why"], shares=None if h["share"] is None else h["share"].tolist(), ground=(np.linspace(.2, 6, 13) * b.chord).tolist(),
                     ground_lift=[x["lift"] for x in low], change_over=c and {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in c.items()}, notes=[])
     mach, notes = o["mach"], []
-    b = W.prepare(V, F, W.PANELS["Quick"])
+    b = dressed(m, W.prepare(V, F, W.PANELS["Quick"]), min(mach, W.QUICK_MACH), o["height"], o.get("warmer", 0.0), mats)
     t = flight.table(b, min(mach, W.QUICK_MACH), s["controls"], o["height"], progress, stop)
     if mach > W.QUICK_MACH:
         if not curve or len(curve["alpha"]) < 3:
@@ -347,16 +356,16 @@ def jets_key(m):
 
 def envelope_key(m):
     """Changes when what the model can fly may have changed."""
-    return json.dumps([shape_key(m), m.air, jets_key(m)], sort_keys=True, default=str)
+    return json.dumps([shape_key(m), m.air, jets_key(m), hot.key(m)], sort_keys=True, default=str)
 
 
-def envelope(m, height, progress=None, stop=None, machs=ENVELOPE):
+def envelope(m, height, progress=None, stop=None, machs=ENVELOPE, mats=None):
     """What the model can fly at several speeds up to Mach 0.7, for the test range."""
     s = flight.settings(m)
     if s["mass"] <= 0:
         raise ValueError("Type the mass first")
     b = W.prepare(*outside(m), W.PANELS["Quick"])
-    tables = [flight.table(b, x, s["controls"], height, lambda q, i=i: progress and progress((i + q) / len(machs)), stop, (-4.0, 0.0, 4.0, 8.0, 14.0, 20.0, 25.0))
+    tables = [flight.table(dressed(m, b, x, height, 0.0, mats), x, s["controls"], height, lambda q, i=i: progress and progress((i + q) / len(machs)), stop, (-4.0, 0.0, 4.0, 8.0, 14.0, 20.0, 25.0))
               for i, x in enumerate(machs)]
     e = flight.envelope(tables, s["mass"], s["cg"], lambda x: thrust.balance(m, height, x), height)
     e["hover"] = flight.hover(m, s["mass"], s["cg"], b.centre, thrust.balance(m, height), 100 * b.chord)["ok"]

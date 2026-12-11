@@ -8,7 +8,7 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
-from .. import flight, flow, gpu, section, thrust, tunnel
+from .. import flight, flow, gpu, hot, section, thrust, tunnel
 from .. import wind as W
 from ..rcs import dbsm
 from . import theme
@@ -93,7 +93,7 @@ class WindTab(QWidget):
 
     def key(self, *names):
         m, o = self.m, self.opt
-        return json.dumps([self.shape_key(), m.air, tunnel.jets_key(m) if "flight" in names else None, {k: o[k] for k in ("mach", "height", "warmer", *names)}], sort_keys=True, default=str)
+        return json.dumps([self.shape_key(), m.air, hot.key(m), tunnel.jets_key(m) if "flight" in names else None, {k: o[k] for k in ("mach", "height", "warmer", *names)}], sort_keys=True, default=str)
 
     def wind_key(self):
         return self.key("alpha", "beta", "method", "detail", "curve")
@@ -320,17 +320,17 @@ class WindTab(QWidget):
         return done
 
     def run(self):
-        m, o, card = self.m, dict(self.opt), self.p.use_gpu()
-        self.win.start(lambda prog, stop: tunnel.run(m, o, prog, stop, card), self.store("wind", self.wind_key(), "Airflow finished"), "Calculating the airflow")
+        m, o, card, mats = self.m, dict(self.opt), self.p.use_gpu(), self.p.mats()
+        self.win.start(lambda prog, stop: tunnel.run(m, o, prog, stop, card, mats), self.store("wind", self.wind_key(), "Airflow finished"), "Calculating the airflow")
 
     def run_flight(self):
-        m, o = self.m, dict(self.opt)
+        m, o, mats = self.m, dict(self.opt), self.p.mats()
         r, fresh = self.result("wind", self.wind_key())
         curve = r["curve"] if fresh and r["method"] == "Detailed" else None
-        self.win.start(lambda prog, stop: tunnel.fly(m, o, o["flight"], curve, prog, stop), self.store("wind_flight", self.fly_key(), "Flight figures finished"), "Calculating the flight")
+        self.win.start(lambda prog, stop: tunnel.fly(m, o, o["flight"], curve, prog, stop, mats), self.store("wind_flight", self.fly_key(), "Flight figures finished"), "Calculating the flight")
 
     def run_envelope(self):
-        m, h, k = self.m, self.opt["height"], str(self.opt["model"])
+        m, h, k, mats = self.m, self.opt["height"], str(self.opt["model"]), self.p.mats()
         key = tunnel.envelope_key(m)
 
         def done(r):
@@ -338,7 +338,7 @@ class WindTab(QWidget):
             self.win.dirty = True
             self.build()
             self.win.message("The Test Range now marks paths that this model cannot fly")
-        self.win.start(lambda prog, stop: tunnel.envelope(m, h, prog, stop), done, "Calculating what it can fly")
+        self.win.start(lambda prog, stop: tunnel.envelope(m, h, prog, stop, mats=mats), done, "Calculating what it can fly")
 
     # ------------------------------------------------------------ results
     def show_result(self):
@@ -398,9 +398,27 @@ class WindTab(QWidget):
                 g = XYPlot(190)
                 g.set(a, [(name, np.asarray(c[y], float), "s1", False)], "Angle of attack, degrees", name)
                 P.add(g)
+        self.friction(P, r.get("friction") or [])
         P.add(label(f"Estimated stall at {r['stall']:.0f}°. {r['stall_how']}.", "muted"))
         self.notes(P, r["notes"])
         P.add(row(button("Keep for comparison", self.keep, "Show this design beside later ones"), button("Export CSV…", self.export), stretch=True))
+
+    @staticmethod
+    def friction(P, rows):
+        """Friction of each layer stack, and how it changes as the skin warms."""
+        if not rows:
+            return
+        names = {round(v, 9): k for k, v in hot.finishes().items()}
+        P.add(label("Friction of the surface", "head"))
+        P.add(Table(["Layers", "Finish", "Skin", "Friction"],
+                    [[x["name"], names.get(round(x["grain"], 9), f"{x['grain'] * 1e6:.3g} µm grains"), f"{x['now']:.0f} °C", f"{x['cf_now']:.5f}"] for x in rows]))
+        for x in rows[:3]:
+            g = XYPlot(170)
+            g.set(np.asarray(x["celsius"], float), [(x["name"], np.asarray(x["cf"], float), "s1", False)], "Skin temperature, °C", "Friction coefficient")
+            P.add(g)
+            P.add(label((f"{x['material']} stays solid and in use up to {x['solid_to']:.0f} °C." if x["solid_to"] is not None
+                         else f"The highest temperature of {x['material'] or 'the body (not chosen in the Model tab)'} is not known, so the curve stops at a round figure.")
+                        + " Warm air near the skin is thinner, so friction falls as the skin warms.", "muted"))
 
     @staticmethod
     def force(x):

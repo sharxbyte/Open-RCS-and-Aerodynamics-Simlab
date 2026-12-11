@@ -6,10 +6,15 @@ What the saved tables contain, how far each was checked, and known problems. All
 - data/INDEX.md: list of every table and its columns.
 - data/materials/radar_permittivity.csv: 105 values. 47 measured at 0.71-10 GHz from NIST TN 1536; the rest are glass, concrete, ceramics, PVB, cardboard, radome laminates, resins, honeycomb, silicon carbide fibre and carbon nanotubes, from makers and papers.
 - data/materials/conductors.csv: pure metals, aerospace alloys and carbon fibre laminate, as conductivity. heat_k is at the same temperature.
-- data/materials/magnetic_absorbers.csv: permittivity and permeability of black iron oxide in epoxy and carbonyl iron in rubber. eps = eps_real - j eps_imag, the same for mu.
+- data/materials/magnetic_absorbers.csv: permittivity and permeability of black iron oxide and carbonyl iron, each in epoxy and in silicone rubber. eps = eps_real - j eps_imag, the same for mu. Rows marked estimated are the versions in the other binder, see BINDER SWAP.
 - data/materials/cardboard_flutes.csv: flute sizes, used to work out corrugated board.
 - data/materials/stealth_use.csv: materials known or suspected on stealth aircraft, and how sure each is. Not read by the program.
 - data/materials/sound.csv: density, stiffness and loss of one tile rubber. The speeds of both wave types are worked out from them.
+- data/materials/adhesives.csv: glues with their temperatures and peeling energy, best balance first.
+- data/defence/systems.csv: 26 air-defence systems with range, ceiling and guidance. Almost all from Wikipedia. Two ranges are guesses.
+- data/aircraft/missions.csv: height and speed of 25 flights in seven kinds of mission.
+- data/aircraft/roughness_scale.csv: 11 everyday surfaces by grain size.
+- data/air/clouds.csv: five kinds of cloud. Only the water content is published; heights, cover and drop sizes are typical values, assumed.
 - data/aircraft/echo_thresholds.csv: source of the default limits in the Report tab.
 - data/textures/presets.csv: source of the pattern presets. The ready column says what is missing before one can be used.
 - data/aircraft/speeds.csv, intake_echoes.csv: where the speed presets and the engine face figure come from. Read by tests, not by the program.
@@ -43,6 +48,8 @@ What the saved tables contain, how far each was checked, and known problems. All
 - naca0012_ladson.csv: Ladson, NASA TM 4074 (1988), Mach 0.15, Reynolds number 6 million, with grit to trip the boundary layer. Taken from the file CLCD_Ladson_expdata.dat of NASA's turbulence modelling resource. Their section gives lift of -0.013 at 0 degrees.
 - onera_m6_pressure.csv, onera_m6_section.csv: Schmitt and Charpin, AGARD AR-138 (1979), test 2308. Mach 0.8395, 3.06 degrees, Reynolds number 11.72 million. Taken from NASA Glenn's WIND validation page. Half span 1.1963 m, root chord 0.8059 m, taper 0.562, leading edge swept 30 degrees.
 - delta65_normal_force.csv: read by eye from the page image of Figure 7(a), run 84, NASA TM-4645 vol. 1. Expect about 0.01 of reading error.
+- delta65, PRINTED VALUES: Appendix D of the same report prints normal force for every angle (run 84, PDF pages 112 to 140). Checked as extracted text in December 2026: the eye readings are within 0.003. The report gives an uncertainty of 0.012 at Mach 0.4.
+- delta65, MODEL: held by a sting at the back, boundary layer left free, angle corrected by 0.13 degrees, no run upside down. Normal force at 0 degrees is about -0.02 at Mach 0.6 to 0.9, though the wing is symmetrical.
 
 ## How it was checked
 - NIST TN 1536 and ITU tables: read from page images, because extracted text scrambled the columns (it gave oak the wrong row).
@@ -57,6 +64,22 @@ What the saved tables contain, how far each was checked, and known problems. All
 - presets.csv: the confidence column says whether the source was opened or only seen as a search extract.
 
 ## Known problems
+- THERMAL.CSV, EXPANSION: the mean from room temperature (20 to 26 C) to the temperature in the row, not the slope there.
+- THERMAL.CSV, RATIOS: conductivity and permittivity are stored against their own value at room temperature, because the sources differ by up to 5% from the main tables.
+- THERMAL.CSV, CHECKED: the main tables were read from page images. The alumina permittivity comes from an abstract.
+- THERMAL.CSV, SIMILAR MATERIALS: expansion and stiffness of both aluminiums are those of 6061-T6, expansion of titanium A-110AT is that of Ti-6Al-4V and its density that of pure titanium, E-glass laminates use G-10, and the carbonyl iron rubbers use an ARC silicone absorber of unknown iron content.
+- ALUMINIUM 7039: density, melting, yield and strength are from Wikipedia, temper not stated. Replace when a handbook can be opened.
+- CERAMIC AND GLASS STRENGTH: bending strength. Glass is the design stress for 0.8% breakage (19 MPa), not the mean (41 MPa). Pull strength of ceramics is lower than bending strength, so cracks may start sooner than shown.
+- THERMAL.CSV, WOODS: USDA Wood Handbook FPL-GTR-282, chapters 4 and 5. Strength, conductivity and heat capacity tables read from page images. At about 12% water.
+- THERMAL.CSV, STONE, BRICK, CONCRETE: partly from Wikipedia and Engineering Toolbox, marked secondary source. They are typical of a wide class, and real stone varies by a factor of two or more.
+- DEFENCE RANGES: makers' and press claims, not measurements. They are for large, high targets. PAC-2 GEM at 160 km is marked as an estimate on Wikipedia, and is used as published.
+- ADHESIVES: both peel figures are force per width at room temperature, which also counts the work of stretching the glue, so they are too kind. Supreme 10HT: up to 30 lbf/in = 5254 N/m, 4 K to 400 F (204 C), from an article sponsored by its maker, who gives "up to" figures. It is toughened but still hard (Shore D 80), not rubbery. DOWSIL 93-076: 12 kN/m, data sheet p. 2. Earlier versions used FM 209-1M (fracture test, 1515 J/m2, to 121 C).
+- BINDER SWAP: no measurement of carbonyl iron in epoxy or black iron oxide in silicone was used. Estimate: Lichtenecker's logarithmic law, which Semenenko 2021 found to fit carbonyl iron mixtures. At the same powder share v by volume, eps_new = eps_old (binder_new / binder_old)^(1 - v). The powder's own value cancels, and mu stays because neither binder is magnetic.
+- BINDER SWAP, VALUES: silicone 2.6 - 0.05j (Gama 2010, p. 60 text and Fig. 2, 0% curve; the loss wanders between 0 and 0.18, so 0.05 is a rough middle). Epoxy 3.0, tan 0.017 (Toray BT250E-1, p. 5). Stycast 2850FT, the filled epoxy of the Ghigna samples, 5.22 - 0.10j at 30 GHz (Wollack, Steelcast, caption of Fig. 3), held at all frequencies. Densities in g/cm3: iron 7.8 and silicone 1.28 (Gama p. 59), Stycast 2.2 (Steelcast Table 1), magnetite 5.17 (handbook value, not looked up).
+- BINDER SWAP, SHARES: iron 14.1, 19.8 and 27.7% by volume for the 50, 60 and 70% rubbers; oxide 10.3 and 20.3% for the 27 and 60% epoxies.
+- BINDER SWAP, HEAT: the epoxy versions take the 204 C limit of Supreme 10HT, and the silicone versions the ARC sheet's strength and 190 C. Radar values of Supreme 10HT itself were not found, so the echo is that of a plain epoxy.
+- PUMICE: grain size is a guess from the size of its bubbles.
+- FINISHES.CSV: read through a search result of the Missile DATCOM manual, with two rows scrambled. The order and values fit what is remembered of Raymer's table.
 - OAK: source says only "oak", not white oak.
 - HICKORY: no radar or infrared value found.
 - PLYWOOD: ITU fit gives a constant 0.33 S/m, so loss is very high at low frequencies. NIST gives loss tangent 0.108 at 0.71 GHz. Treat both with caution.

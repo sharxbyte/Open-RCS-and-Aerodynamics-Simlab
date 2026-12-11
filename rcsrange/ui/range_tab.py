@@ -1,12 +1,14 @@
 """Test Range tab: the site, what is placed on it, and the simulation."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import simulate
+from .. import air, defence, simulate
 from ..const import C0
 from ..model import face_geometry
 from ..materials import library
@@ -14,7 +16,7 @@ from ..ocean import noise_in_beam, speed_at
 from ..project import apply_preset, presets
 from ..rcs import dbsm
 from ..terrain import MAP_TYPES, fetch_map, read_map
-from .. import flight, tunnel
+from .. import flight, hot, tunnel
 from . import theme
 from .glow_panel import Glow
 from .plots import XYPlot
@@ -22,6 +24,10 @@ from .view3d import View3D
 from .widgets import Choice, Number, Panel, Strips, Tabs, button, check, label, row
 
 GRID = [1, 10, 100, 1000, 10_000, 100_000]
+RING = ["accent", "weak", "error", "detected"]        # colours of defence.STATES
+RING_TEXT = ["the aircraft has not come within detection range", "within detection range, but not detected within reach of a weapon",
+             "detected within reach of a weapon", "it has left, and was never detected within reach of a weapon"]
+FOGS = [("None", 0.0), ("Light: 1 km of sight", 1000.0), ("Medium: 300 m of sight", 300.0), ("Thick: 50 m of sight", 50.0)]
 
 
 def dist_text(m):
@@ -41,6 +47,8 @@ def _marker(kind):
         prof = [(.18, 0), (.05, .12), (.05, .6), (.36, .8), (.36, .9), (0, .72)]
     elif kind == "sonar":                     # a ball on a stem
         prof = [(.04, .9), (.04, .55), (.3, .42), (.36, .2), (.22, -.06), (0, -.12)]
+    elif kind == "defence":                   # a launch tube on a broad foot
+        prof = [(.4, 0), (.4, .16), (.16, .22), (.16, .9), (.1, .9), (0, .82)]
     else:                                     # receiver: a slim aerial
         prof = [(.16, 0), (.04, .08), (.04, .7), (.14, .8), (.04, .9), (0, 1.0)]
     V = np.concatenate([np.c_[c * r, np.full(n, z)] for r, z in prof])
@@ -63,6 +71,7 @@ class RangeTab(QWidget):
         self.drag = None
         self.framed = False
         self.shown = []
+        self._hot = {}                                 # object -> (what it was worked out for, failures and notes, the model)
 
         self.view = View3D()
         self.glow = Glow(self)
@@ -251,18 +260,38 @@ class RangeTab(QWidget):
             P.add(label("Used for sonars whose noise is set to come from the sea.", "muted"))
         P.head("Weather")
 
-        def sky(k):
+        def sky(k, rebuild=False):
             def f(v):
                 self.win.begin("Change weather", "weather" + k)
-                self.p.site.weather = {**self.p.site.weather, k: v}
+                self.p.site.weather = {**self.p.site.weather, **(v if isinstance(v, dict) else {k: v})}
                 self.win.touch()
+                if rebuild:
+                    QTimer.singleShot(0, self.build_site)
             return f
-        w = s.weather
+        w = {**air.CLEAR, **s.weather}
         P.field("Air temperature", Number(w["temp"], "°C", 1, -60, 55, 1, fn=sky("temp")))
         P.field("Humidity", Number(w["humidity"], "%", 1, 0, 100, 0, fn=sky("humidity")))
-        P.field("Rain", Number(w["rain"], "mm per hour", 1, 0, 200, 1, fn=lambda v: (sky("rain")(v), QTimer.singleShot(0, self.build_site))))
+        P.field("Rain", Number(w["rain"], "mm per hour", 1, 0, 200, 1, fn=sky("rain", True)))
         if w["rain"]:
             P.field("Rain falls from", Number(w["rain_top"], "m", 1, 0, 10_000, 0, fn=sky("rain_top")))
+        own = w["fog"] not in [v for _, v in FOGS]
+        P.field("Fog", Choice(FOGS + [("Own distance", "own")], "own" if own else w["fog"], lambda v: sky("fog", True)(500.0 if v == "own" else v)))
+        if w["fog"]:
+            if own:
+                P.field("One can see", Number(w["fog"], "m", 1, 10, 10_000, 0, fn=sky("fog", True)))
+            P.field("Fog reaches up to", Number(w["fog_top"], "m", 1, 1, 5000, 0, fn=sky("fog_top")))
+        C = air.clouds()
+        P.field("Clouds", Choice([("None", None)] + [(k, k) for k in C], w["cloud"],
+                                 lambda k: sky("cloud", True)({"cloud": k, **{a: b for a, b in C[k].items() if a != "drops"}} if k else {"cloud": None})))
+        if w["cloud"]:
+            P.field("Clouds from", Number(w["cloud_base"], "m", 1, 0, 20_000, 0, fn=sky("cloud_base")))
+            P.field("Clouds up to", Number(w["cloud_top"], "m", 1, 0, 20_000, 0, fn=sky("cloud_top")))
+            P.field("Water in the cloud", Number(w["cloud_water"], "g/m³", 1, 0, 5, 3, fn=sky("cloud_water")))
+            P.field("Sky covered", Number(w["cloud_cover"], "%", 1, 0, 100, 0, fn=sky("cloud_cover", True)))
+        if w["fog"] or w["cloud"]:
+            gaps = w["cloud"] and w["cloud_cover"] < air.CEILING
+            P.add(label("Radar loses a little in fog and cloud, more at higher frequencies. Weapons that need to see the aircraft lose far more."
+                        + (f" Below {air.CEILING:g}% cover, they are taken to see through the gaps." if gaps else ""), "muted"))
         P.head("Radar reflection")
         P.add(check("Add bounces off the ground" + (" and sea" if s.has_water() else ""), s.reflect, put("reflect", True),
                     "The bounce can strengthen the signal or cancel it"))
@@ -390,7 +419,8 @@ class RangeTab(QWidget):
         P.add(row(button("+ Object", lambda: self.start_add("object")), button("+ Radar", lambda: self.start_add("radar"))))
         s = button("+ Sonar", lambda: self.start_add("sonar"))
         s.setVisible(water)
-        P.add(row(s, button("+ Receiver", lambda: self.start_add("receiver"), "Listens from a different place than the radar or sonar")))
+        P.add(row(s, button("+ Receiver", lambda: self.start_add("receiver"), "Listens from a different place than the radar or sonar"),
+                  button("+ Defence", lambda: self.start_add("defence"), "Missiles, a turret or a laser, alerted by the radars on the range")))
         if self.adding:
             P.add(label(f"Click on the grid to place the {self.adding}. Esc cancels.", "warn"))
         lw = QListWidget()
@@ -440,6 +470,8 @@ class RangeTab(QWidget):
                       button("Zoom to it", self.frame, "F")))
         else:
             P.add(button("Zoom to it", self.frame, "F"))
+        if it.kind == "object":
+            self.mission_fields(P, it)
         P.head("Position")
         P.field("East", Number(it.pos[0], "m", 1, digits=2, fn=pos(0)))
         P.field("North", Number(it.pos[1], "m", 1, digits=2, fn=pos(1)))
@@ -475,9 +507,101 @@ class RangeTab(QWidget):
             P.add(label(f"From {a:.0f} to {b:.0f} s it cannot fly this path: {why}.", "warn"))
         if old:
             P.add(label("The shape or its flight settings changed since the Wind Tunnel checked what it can fly, so this path is not checked.", "warn"))
-        if it.kind != "object":
+        fails, notes = self.heat_check(it)
+        for f in fails:
+            P.add(label(f.text() + ".", "warn"))
+        if notes:
+            P.add(label("Heat in fast flight: " + ". ".join(notes) + ".", "muted"))
+        if it.kind not in ("object", "defence"):
             self.sensor_fields(P, it, put)
+        if it.kind in ("defence", "radar") or (it.kind == "receiver" and any(e.kind == "radar" for e in p.emitters())):
+            self.answer_fields(P, it, put)
         P.add(button("Remove from range", self.delete, "Delete"))
+
+    def mission_fields(self, P, it):
+        """Height and speed of a documented flight."""
+        M = defence.missions()
+        here = next((k for k, v in M.items() if any(f["aircraft"] == it.mission for f in v)), None)
+        P.head("Mission")
+
+        def fly(name):
+            self.win.begin("Change mission")
+            q = self.p.item(it.id)
+            q.mission = name
+            f = next((f for v in M.values() for f in v if f["aircraft"] == name), None)
+            if f:
+                low = float(self.p.site.surface(q.pos[0], q.pos[1])) if f["height"] < 1000 else 0.0       # low flights follow the ground
+                q.pos[2] = low + f["height"]
+                if q.path["kind"] == "waypoints" and q.path["points"]:
+                    q.path["points"] = [[a, b, (float(self.p.site.surface(a, b)) if f["height"] < 1000 else 0.0) + f["height"], f["speed"]] for a, b, *_ in q.path["points"]]
+                else:
+                    if q.path["kind"] != "constant":
+                        q.path["course"], q.heading = q.heading, 0.0
+                    q.path = {**q.path, "kind": "constant", "speed": f["speed"], "climb": 0.0}
+            self.changed(True)
+        P.field("Kind", Choice([("None", None)] + [(k, k) for k in M], here, lambda k: fly(M[k][0]["aircraft"] if k else None)))
+        if here:
+            P.field("Flown like", Choice([(f"{f['aircraft']}, {f['country']}", f["aircraft"]) for f in M[here]], it.mission, fly))
+            f = next(f for f in M[here] if f["aircraft"] == it.mission)
+            P.add(label(f"{f['aircraft']}: {f['height']:,.0f} m{' above the ground' if f['height'] < 1000 else ''} at {f['speed']:.0f} m/s. "
+                        + (f"The {' and '.join(f['guess'])} {'are guesses' if len(f['guess']) > 1 else 'is a guess'}." if f["guess"] else "Both are published.")
+                        + " It flies in no-contact mode: it sends nothing, and its bomb bays stay closed.", "muted"))
+
+    def answer_fields(self, P, it, put):
+        """The weapon that answers an alert, and how far it reaches."""
+        S, gun = defence.systems(), it.kind == "defence"
+        P.head("Weapon" if gun else "Answered by")
+        s = S.get(it.system)
+        if gun:
+            P.field("Class", Choice([(n, k) for k, n in defence.CLASSES.items()], s.kind if s else None, lambda k: put("system", True)(defence.first(k))))
+            names = [(f"{x.name}, {x.country}", x.name) for x in S.values() if s is None or x.kind == s.kind]
+        else:
+            names = [("Nothing", None)] + [(f"{x.name}, {x.country}", x.name) for x in S.values()]
+        P.field("System", Choice(names, it.system, put("system", True)))
+        R, s = defence.reach_of(it)
+        if s is None:
+            return
+        P.field("Range from", Choice([("The system's figure", False), ("Typed value", True)], it.reach is not None, lambda v: put("reach", True)(s.reach if v else None)))
+        if it.reach is not None:
+            P.field("Range", Number(it.reach, "km", 1e-3, .01, 1000, 2, fn=put("reach", True)))
+        else:
+            P.add(label(f"{s.text()}: {R / 1000:g} km." if s.guess else s.text() + ".", "warn" if s.guess else "muted"))
+        o = self.ring_object()
+        more = [defence.GUIDES[s.guidance]]
+        if s.ceiling is not None:
+            more.append(f"It reaches up to {s.ceiling / 1000:g} km high")
+        if o is not None:
+            h = o.position(self.now())[0, 2]
+            r = self.reach_now(it, h)
+            more.append(f"In this weather it can answer {o.name}, at {h:,.0f} m, from {dist_text(r)} away" if r else f"It cannot reach {o.name}, at {h:,.0f} m")
+        P.add(label(". ".join(more) + ".", "muted"))
+
+    def ring_object(self):
+        """The object the response rings are drawn for: the one in the chosen strip, or selected, or the first."""
+        x = self.current()[0] if self.tabs.index() == 2 else None
+        o = self.p.item(x["object"]) if x else self.p.item(self.sel)
+        return o if o is not None and o.kind == "object" else next((o for o in self.p.items if o.kind == "object"), None)
+
+    def alert_limit(self, it):
+        """Furthest distance in m at which a radar can give this item an alert, measured from the item. None for a defence."""
+        if it.kind == "radar":
+            return it.limit
+        if it.kind == "receiver":
+            return max((e.limit for e in self.p.emitters() if e.kind == "radar" and (not it.listens or e.id in it.listens)), default=None)
+
+    def reach_now(self, it, height):
+        return defence.ring(it, self.p.site.weather, height, float(self.p.site.surface(it.pos[0], it.pos[1])), self.alert_limit(it))
+
+    def ring_states(self):
+        """{item: state number} now, the most serious over all objects. Empty without up-to-date results."""
+        r = self.result()
+        if self.tabs.index() != 2 or not r or self.stale():
+            return {}
+        i, out, rank = int(np.argmin(np.abs(np.asarray(r["t"]) - self.t))), {}, [0, 2, 3, 1]
+        for a in r.get("answers", []):
+            k = int(a["state"][i])
+            out[a["item"]] = max(k, out.get(a["item"], k), key=rank.__getitem__)
+        return out
 
     def flight_check(self, it):
         """(parts of the path that the Wind Tunnel figures say it cannot fly, whether those figures are out of date)."""
@@ -488,6 +612,20 @@ class RangeTab(QWidget):
         if env["key"] != tunnel.envelope_key(m):
             return [], True
         return flight.path_problems(it, env, self.p.sim["duration"], env["hover"]), False
+
+    def heat_check(self, it):
+        """(layer failures along the path, what could not be checked). Kept until the path, the model or a material changes."""
+        m = self.p.model(it.model) if it.kind == "object" else None
+        if m is None or not hot.flies(it) or not self.p.calc.get("heat", True):
+            return [], []
+        key = (json.dumps([it.pos, it.path, self.p.sim["duration"]]), id(m), tuple(map(id, self.p.materials.values())))
+        if self._hot.get(it.id, (None,))[0] != key:
+            X = it.position(np.linspace(0, self.p.sim["duration"], 60))
+            wet = self.p.site.has_water() and (X[:, 2] < 0).all()
+            self._hot[it.id] = (key, ([], []) if wet else hot.problems(it, m, self.p.mats(), self.p.sim["duration"]), m)
+        fails, notes = self._hot[it.id][1]
+        fast = hot.path_speed(it, np.linspace(0, self.p.sim["duration"], 60)).max() > 150
+        return fails, notes if fast or fails else []               # slower air warms the skin by less than about 11 degrees
 
     def waypoints(self, P, it):
         def edit(i, j):
@@ -665,6 +803,9 @@ class RangeTab(QWidget):
         self.readout = P.add(label("", wrap=True))
         P.head("Key")
         self.key = P.add(_Key())
+        if any(i.kind in ("radar", "defence") for i in p.items):
+            P.add(label("Dashed ring: the furthest a radar can detect. Solid ring: where a weapon can answer.<br>"
+                        + "<br>".join(f"<span style='color:{theme.c(RING[k])}'>●</span> <b>{s}</b>: {RING_TEXT[k]}" for k, s in enumerate(defence.STATES))))
         self.glow.build(P)
         P.head("Assumptions and warnings")
         self.notes = P.add(label("", "muted"))
@@ -749,6 +890,16 @@ class RangeTab(QWidget):
                       f"Chance of detection: {100 * x['chance'][i]:.0f}%", f"Doppler shift: {x['doppler'][i]:+,.1f} Hz",
                       *([f"Doppler spread from spin: ±{x['spread'][i]:,.1f} Hz"] if "spread" in x else []),
                       f"Echo delay: {x['delay'][i]:.3g} s" if x["sonar"] else f"Echo delay: {x['delay'][i] * 1e6:.4g} µs"]
+        for a in self.result().get("answers", []):
+            it = self.p.item(a["item"])
+            if a["object"] == x["object"] and it is not None and (it.kind == "defence" or it.id == x["receiver"]):
+                when = "no alert" if a["alert"] is None else f"alert at {a['alert']:.0f} s, " + (
+                    "never within reach" if a["reached"] is None else f"within reach at {a['reached']:.0f} s")
+                lines.append(f"{it.name}, {it.system or 'typed range'}: {when}" if it.kind == "defence" else f"Answered by {it.system or 'typed range'}: {when}")
+        h = next((h for h in self.result().get("heat", []) if h["object"] == x["object"]), None)
+        if h is not None and np.isfinite(h["hottest"][i]):
+            lines.append(f"Hottest skin: {h['hottest'][i]:.0f} °C")
+            lines += [f"<b>Failed:</b> {f['layer']} {hot.KINDS[f['kind']]}, after {f['time']:.0f} s" for f in h["failures"] if f["time"] <= self.t]
         self.readout.setText("<br>".join(lines))
 
     def toggle_play(self):
@@ -879,7 +1030,7 @@ class RangeTab(QWidget):
                     it.pos[0] += float((b - a)[0])
                     it.pos[1] += float((b - a)[1])
                     self.keep_inside(it)
-                    if it.kind in ("radar", "receiver"):   # masts stay on the ground
+                    if it.kind in ("radar", "receiver", "defence"):   # these stay on the ground
                         it.pos[2] = float(self.p.site.surface(it.pos[0], it.pos[1])) + off
             self.win.touch()
             self.draw_items()
@@ -1013,7 +1164,7 @@ class RangeTab(QWidget):
                 v.mesh(f"item{it.id}", m.V, m.F, rgb=rgb, light=False)
             else:
                 V, F = _marker(it.kind)
-                v.mesh(f"item{it.id}", V, F, col if col == "accent" else {"radar": "weak", "sonar": "outside"}.get(it.kind, "detected"))
+                v.mesh(f"item{it.id}", V, F, col if col == "accent" else {"radar": "weak", "sonar": "outside", "defence": "error"}.get(it.kind, "detected"))
             if it.path["kind"] != "still":
                 t = np.linspace(0, self.p.sim["duration"], 200)
                 P = it.position(t)
@@ -1022,11 +1173,25 @@ class RangeTab(QWidget):
                     Q = it.position(np.linspace(a, max(b, a + 1e-3), 60))
                     v.lines(f"path{it.id}bad{k}", Q, np.c_[np.arange(59), np.arange(1, 60)], "error", 5, 1)
                     v.label(f"path{it.id}why{k}", Q[30], f"Cannot fly this: {why}", "error")
+                fails = self.heat_check(it)[0]
+                if fails:
+                    end = self.p.sim["duration"]
+                    Q = it.position(np.linspace(fails[0].time, max(end, fails[0].time + 1e-3), 60))
+                    v.lines(f"path{it.id}hot", Q, np.c_[np.arange(59), np.arange(1, 60)], "error", 5, 1)
+                    spots = {}
+                    for f in fails:                                # failures at one moment share a label
+                        spots.setdefault(round(f.time, 1), []).append(f)
+                    for k, fs in enumerate(list(spots.values())[:4]):
+                        at = it.position(fs[0].time)
+                        v.points(f"path{it.id}fail{k}", at, "error", 14)
+                        v.label(f"path{it.id}hot{k}", at[0], f"{fs[0].time:.0f} s: {fs[0].layer} {hot.KINDS[fs[0].kind]}, {fs[0].celsius:.0f} °C at {fs[0].speed:.0f} m/s"
+                                + (f", and {len(fs) - 1} more" if len(fs) > 1 else ""), "error")
         self.place_items()
 
     def place_items(self):
         """Move markers to the current time and keep them large enough to see."""
         v, t, big = self.view, self.now(), []
+        rings = self.ring_states()
         eye, per = v.eye(), np.tan(np.radians(v.camera.GetViewAngle() / 2)) * 2 / max(v.height(), 1)
         for it in self.p.items:
             if f"item{it.id}" not in v.actors:
@@ -1044,12 +1209,38 @@ class RangeTab(QWidget):
                 v.place(f"item{it.id}", None, P, s)
                 big.append(it.name)
             lit = self.glow.on_item(it.id)
-            v.label(f"label{it.id}", P, it.name + ("" if lit is None else f" (reflection {lit:+.0f} dB)"))
+            v.label(f"label{it.id}", P, it.name + ("" if lit is None else f" (reflection {lit:+.0f} dB)")
+                    + (f": {defence.STATES[rings[it.id]]}" if it.id in rings else ""))
         v.corner_text("tl", "Markers are drawn larger than life" if big else "")
+
+    def draw_rings(self):
+        """Dashed: the furthest a radar can detect. Solid: where the weapon behind it can answer, in the colour of its state."""
+        if self.tabs.index() == 0:
+            return
+        o, now = self.ring_object(), self.ring_states()
+        for it in self.p.items:
+            if it.kind not in ("radar", "receiver", "defence"):
+                continue
+            P, far = it.position(self.now())[0], self.alert_limit(it)
+
+            def ring(name, r, col, dashed, wide):
+                a = np.linspace(0, 2 * np.pi, 181)
+                x, y = P[0] + r * np.cos(a), P[1] + r * np.sin(a)
+                i = np.arange(0, 180, 2) if dashed else np.arange(180)
+                self.view.lines(f"ring{name}{it.id}", np.c_[x, y, self.p.site.surface(x, y)], np.c_[i, i + 1], col, wide, .6, front=True)
+            if far:
+                ring("far", far, "accent", True, 2)
+            R = defence.reach_of(it)[0]
+            if R is None or (it.kind == "receiver" and far is None):
+                continue
+            near = self.reach_now(it, o.position(self.now())[0, 2]) if o else min(R, far or R)
+            if near > 0:                                        # just inside the outer ring where they are the same
+                ring("near", min(near, .985 * far) if far else near, RING[now.get(it.id, 0)], False, 4)
 
     def draw_signals(self):
         v = self.view
-        v.remove("beam", "link", "flash")
+        v.remove("beam", "link", "flash", "ring")
+        self.draw_rings()
         if self.tabs.index() != 2:
             return
         t = self.now()

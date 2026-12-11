@@ -11,8 +11,8 @@ import numpy as np
 
 from . import openings, presets
 from .const import C0
-from .materials import AIR
-from .model import CREASE, Model, _adjacency, areas, face_geometry, tile_map
+from .materials import AIR, PEC
+from .model import CREASE, Model, _adjacency, areas, face_geometry, pieces, tile_map
 from .stack import Stack, flat_response, sound_response
 from .tile import tile_table
 
@@ -78,6 +78,7 @@ class Body:
     _frames: object = None
     _patch: object = None
     _behind: object = None
+    _inside: object = None
 
     @staticmethod
     def of(m: Model):
@@ -115,6 +116,27 @@ class Body:
         if self._behind is None:
             self._behind = [(Body.of(m), *rest) for m, *rest in openings.behind(self.model)] if self.model.features else []
         return self._behind
+
+    def inside(self, clear):
+        """Parts without a see-through face, for radar that passes the see-through ones. clear: which stacks are see-through.
+
+        (faces of those parts, this body with only they reflecting, the same without the see-through faces, those faces alone and
+        their stacks), or None where there are no such parts."""
+        if self._inside is None or self._inside[0] != clear:
+            m, out = self.model, None
+            # windows cut as openings have their own setting for what is behind them
+            thin = np.asarray(clear, bool)[m.face_stack] & (m.opens < 0)
+            if thin.any() and not thin.all():
+                lab = pieces(m)
+                own = ~np.isin(lab, np.unique(lab[thin]))
+                if own.any():
+                    dark = [*m.stacks, Stack("Nothing", fixed_db=-400.0)]
+                    fs = np.where(own, m.face_stack, len(dark) - 1)
+                    k = ~thin
+                    bare = lambda on, f: Body.of(m.edited(F=m.F[on], face_stack=f[on], face_dir=m.face_dir[on], stacks=dark))
+                    out = own, replace(self, model=replace(m, stacks=dark, face_stack=fs)), bare(k, fs), bare(thin, m.face_stack)
+            self._inside = clear, out
+        return self._inside[1]
 
     def most_bounces(self):
         return DUCT_BOUNCES if any(f["kind"] != "Window" and openings.duct_depth(f) for f in self.model.features) else BOUNCES
@@ -269,7 +291,7 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
     if not water and any(_guides(stacks[i], f, lam, mats) for i in use):
         warn.append("Layers that absorb little can carry a wave along the surface, which is left out. On a coated ball it changed the echo "
                     "by up to 5 dB at single frequencies")
-    do_sbr = bounces and not body.convex
+    do_sbr, max_rays0 = bounces and not body.convex, max_rays
     share = e_share = tracer = None
     lobed = do_sbr and any(len(t.orders) for t in tables.values())
     if lobed:
@@ -302,12 +324,86 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
         methods.append("Multiple bounces")
     if body.model.features:
         warn += openings.notes(body.model)
-        if ducts and not water:
-            field_ = field_ + _past_grids(body, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn)
+    if ducts and not water:
+        x, y = past_covers(body, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn, max_rays0)
+        field_, loose = field_ + x, loose + y
     if progress:
         progress(1.0)
     return Result(4 * np.pi * np.abs(field_) ** 2 + loose, field_, 4 * np.pi * np.abs(edge_f) ** 2,
                   sorted(set(methods)), sorted(set(warn)), share, e_share, loose)
+
+
+def see_through(st: Stack):
+    """Whether a stack is a thin sheet with nothing behind it that could let radar through: cardboard, foam board, glass or bare fabric."""
+    return st.base == AIR and not st.special() and any(l.thickness > 0 for l in st.layers) and not any(l.material == PEC for l in st.layers)
+
+
+def has_hidden(body, stacks=None):
+    """Whether some of the echo comes from behind a cover: a grid over an intake, or a see-through shell."""
+    clear = [see_through(s) for s in stacks or body.model.stacks]
+    return any(f["kind"] == "Intake" and f["covered"] for f in body.model.features) or (any(clear) and body.inside(clear) is not None)
+
+
+def past_covers(body, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn, max_rays=MAX_RAYS):
+    """(field, RCS without phase) of everything behind intake grids and see-through shells."""
+    tot, loose = np.zeros(len(to_tx), complex), np.zeros(len(to_tx))
+    if body.model.features:
+        tot = tot + _past_grids(body, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn)
+    clear = [see_through(s) for s in stacks]
+    if any(clear) and body.inside(clear) is not None:
+        a, b = _past_sheets(body, clear, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn, max_rays)
+        tot, loose = tot + a, loose + b
+    return tot, loose
+
+
+def _through_sheets(sheets, own, body, d, f, stacks, mats, cache):
+    """Share of the field left after the sheets between the inner parts and direction d, over the part of them that faces it."""
+    ci = body.n[own] @ d
+    i = np.nonzero(own)[0][np.abs(ci) > 1e-3 if body.open else ci > 1e-3]
+    if not len(i):
+        return 0.0
+    w = body.area[i] * np.abs(body.n[i] @ d)
+    if len(i) > 3000:
+        pick = np.argsort(-w)[:3000]
+        i, w = i[pick], w[pick]
+    o, left, met = body.t[i].mean(1), np.ones(len(i)), np.zeros(len(i), bool)
+    on, eps = np.arange(len(i)), 1e-5 * body.size
+    o = o + d * eps
+    for _ in range(40):
+        h = sheets.hit(o[on], d)
+        on, h = on[h >= 0], h[h >= 0]
+        if not len(on):
+            break
+        met[on] = True
+        c = sheets.n[h] @ d
+        for s in np.unique(sheets.model.face_stack[h]):
+            if s not in cache:                         # the two polarizations together, at every whole degree
+                cache[s] = np.sqrt(flat_response(stacks[s], f, np.radians(np.arange(90)), mats)["T"].mean(0))
+            q = sheets.model.face_stack[h] == s
+            left[on[q]] *= np.interp(np.degrees(np.arccos(np.minimum(np.abs(c[q]), 1))), np.arange(90), cache[s])
+        c = np.where(np.abs(c) < 1e-9, 1e-9, c)
+        o[on] += (((sheets.t[h, 0] - o[on]) * sheets.n[h]).sum(1) / c + eps)[:, None] * d
+    # parts in plain view are in the main result already
+    return float(left[met] @ w[met] / w[met].sum()) if met.any() else 1.0
+
+
+def _past_sheets(body, clear, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn, max_rays):
+    """Echo of parts behind see-through sheets: what they add once the sheets are gone, less what the sheets keep on both ways."""
+    own, shut, bare, sheets = body.inside(clear)
+    tot, loose, cache = np.zeros(len(to_tx), complex), np.zeros(len(to_tx)), {}
+    loss = np.array([_through_sheets(sheets, own, body, a, f, stacks, mats, cache) * _through_sheets(sheets, own, body, b, f, stacks, mats, cache)
+                     for a, b in zip(to_tx, to_rx)])
+    seen = np.nonzero(loss > 1e-3)[0]
+    if not len(seen):
+        return tot, loose
+    warn.append("Radar passes the see-through shell and echoes from the parts inside. The delay in the sheets, their far walls, and what "
+                "bounces between shell and parts are left out")
+    dark = [*stacks, shut.model.stacks[-1]]
+    k = dict(pol=pol, mats=mats, edges=edges, bounces=bounces, pol_rx=pol_rx, gpu=gpu, ducts=False, stacks=dark, max_rays=max_rays)
+    x, y = [scatter(z, f, to_tx[seen], to_rx[seen], r_tx[seen], r_rx[seen], **k) for z in (bare, shut)]
+    tot[seen] = loss[seen] * (x.field - y.field)
+    loose[seen] = loss[seen] ** 2 * np.maximum(x.diffuse - y.diffuse, 0)
+    return tot, loose
 
 
 def _past_grids(body, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn):
@@ -515,7 +611,7 @@ def _edge_field(body, stacks, f, k, dt, dr, rt, rr, far, pol, pol_rx, water, mat
         # the obliquity factors of the equivalent edge current and of its radiation cancel
         amp = f1 * (b1 @ e0) * (b2 @ er) - g1 * (np.cross(d1, b1) @ e0) * (np.cross(d2, b2) @ er)
         # coated edges: scale by how strongly the neighbouring faces reflect, compared with metal
-        q = np.array([0 if (s.base == "Perfect conductor" and not s.layers) else 1 for s in stacks])
+        q = np.array([0 if s.base == PEC and not s.layers and not s.special() else 1 for s in stacks])
         if q[np.unique(fs)].any():
             rf = np.array([-flat_response(s, f, 0.0, mats)["r"].mean() for s in stacks])
             amp = amp * (rf[ends[0]] + rf[ends[1]]) / 2

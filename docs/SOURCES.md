@@ -273,6 +273,10 @@ Mitzner's 1974 report AFAL-TR-73-296 is often cited, but its cover limits distri
 - Polhamus (1971), vortex lift by a leading-edge suction analogy. [doi](https://doi.org/10.2514/3.44254)
 - Abbott, von Doenhoff and Stivers (1945), Summary of Airfoil Data, NACA report 824. [NTRS](https://ntrs.nasa.gov/citations/19930090976)
 - Chu and Luckring (1996), surface pressure on a 65° delta wing, NASA TM-4645. [NTRS, vol. 1](https://ntrs.nasa.gov/citations/19960025648)
+- Fidkowski (2022), a coupled airfoil solver, revisited (mfoil). [doi](https://doi.org/10.2514/1.J061341)
+- McCroskey (1987), critical assessment of NACA 0012 measurements, NASA TM-100019. [NTRS](https://ntrs.nasa.gov/citations/19880002254)
+- Olson (2015), low-speed aerodynamics with flaps, semi-empirical. [NTRS](https://ntrs.nasa.gov/citations/20150006019)
+- Abbott and Greenberg (1939), NACA 23012 with plain and split flaps, NACA report 661. [NTRS](https://ntrs.nasa.gov/citations/19930091736)
 
 **Thrust and hover**
 - Seddon and Goldsmith (1999), *Intake Aerodynamics*, 2nd ed. [doi](https://doi.org/10.2514/4.473616)
@@ -290,6 +294,15 @@ Mitzner's 1974 report AFAL-TR-73-296 is often cited, but its cover limits distri
 - Mittal and Iaccarino (2005), immersed boundary methods. [doi](https://doi.org/10.1146/annurev.fluid.37.061903.175743)
 - Lehmann (2022), lattice Boltzmann on graphics cards. [doi](https://doi.org/10.3390/computation10060092)
 - Schmitt and Charpin (1979), ONERA M6 wing, in AGARD AR-138. [NASA summary](https://www.grc.nasa.gov/www/wind/valid/m6wing/m6wing.html)
+- Thomas and Salas (1986), outer boundary conditions for lifting flows. [doi](https://doi.org/10.2514/3.9394)
+- Dadone and Grossman (1994), surface boundary conditions for the Euler equations. [doi](https://doi.org/10.2514/3.11983)
+- Berger and Aftosmis (2012), cut cells for flow with friction. [doi](https://doi.org/10.2514/6.2012-1301), [NTRS](https://ntrs.nasa.gov/citations/20120006658)
+
+**Flight control and paths**
+- Durham (1993), Constrained control allocation. [doi](https://doi.org/10.2514/3.21072)
+- Scalera (1999), control allocation on the F-15 ACTIVE, Virginia Tech thesis. [VTechWorks](https://vtechworks.lib.vt.edu/items/343bf926-8207-45bd-ad8a-b2c3a4493224)
+- Cook and Gregory (2021), a robust uniform control approach for VTOL aircraft. [NTRS](https://ntrs.nasa.gov/citations/20210000418)
+- Yuksel, Schaefer and Keyser (2011), Catmull–Rom curves. [doi](https://doi.org/10.1016/j.cad.2010.08.008)
 
 **Open intakes**
 - Anastassiu (2003), review of scattering from inlets, cavities and open ducts. [doi](https://doi.org/10.1109/MAP.2003.1282177)
@@ -306,6 +319,25 @@ Mitzner's 1974 report AFAL-TR-73-296 is often cited, but its cover limits distri
 **Black iron oxide**
 - Schlegel and Wachter (1980), optical properties of magnetite in the infrared. [doi](https://doi.org/10.1051/jphyscol:1980504)
 - Ghigna et al. (2020), permittivity and permeability of epoxy and magnetite powder. [doi](https://doi.org/10.1063/1.5128519), [arXiv](https://arxiv.org/abs/2001.02336)
+
+**Friction and heat in fast flight**
+- Jaffer (2018), Skin friction and forced convection from rough and smooth plates. [arXiv](https://arxiv.org/abs/1810.05743)
+- Czarnecki and others (1958), surface roughness and skin friction at Mach 1.61 and above, NACA TN 4299. [NTRS](https://ntrs.nasa.gov/citations/19930085196)
+- Hopkins and others (1969), turbulent skin friction at supersonic speed, NASA TN D-5089. [NTRS](https://ntrs.nasa.gov/citations/19690019766)
+- Flack, Schultz and Barros (2020), skin friction of varied roughness: amplitude and skewness. [doi](https://doi.org/10.1007/s10494-019-00077-1)
+- Missile DATCOM user's manual, AFRL-RB-WP-TR-2009-3015, for the roughness of finishes
+
+**Heat and strength of materials**
+- Special Metals (2007), INCONEL alloy 718; Haynes International, HASTELLOY X alloy
+- Sullivan (1968), Ti-5Al-2.5Sn, NASA TN D-4444. [NTRS](https://ntrs.nasa.gov/citations/19680013415)
+- NIST, cryogenic material properties. [Page](https://trc.nist.gov/cryogenics/materials/materialproperties.htm)
+- Scardelletti and others, alumina transmission lines to 400 °C, NASA Glenn. [NTRS](https://ntrs.nasa.gov/citations/20070010441)
+- USDA Forest Products Laboratory (2021), Wood Handbook, FPL-GTR-282. [Page](https://research.fs.usda.gov/treesearch/62200)
+- Semenenko and others (2021), permittivity and permeability of carbonyl iron composites. [doi](https://doi.org/10.1103/PhysRevApplied.16.014062)
+- Wollack and others (2008), Steelcast, an absorbing filled epoxy. [NASA copy](https://lhea.gsfc.nasa.gov/archive/arcade/pubs/arc2_steelcast_2008.pdf)
+- Master Bond, Supreme 10HT epoxy, sponsored article. [IEEE Spectrum](https://spectrum.ieee.org/high-strength-nasa-low-outgassing-approved-epoxy)
+- NASA TP-20210017738 (2021), fracture of FM 209-1M adhesive. [NTRS](https://ntrs.nasa.gov/citations/20210017738)
+- Data sheets: Dow DOWSIL 93-076; Ferrotec, CoorsTek and Kyocera ceramics; SCHOTT BOROFLOAT 33; Pilkington ATS-129; DuPont PTFE handbook; PLEXIGLAS 211-1; ARC DD-10456; Toray selector guide; Hexcel HRH-10; Cytec CYCOM 977-3
 
 ## Geometry and ray tracing
 - Catmull and Clark (1978), subdivision surfaces. [doi](https://doi.org/10.1016/0010-4485(78)90110-0)

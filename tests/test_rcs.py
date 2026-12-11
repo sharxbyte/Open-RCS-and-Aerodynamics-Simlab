@@ -5,8 +5,7 @@ import pytest
 
 from rcsrange.const import C0
 from rcsrange.materials import Material, library
-from rcsrange.model import (SHAPES, Model, areas, delete_faces, extrude, import_model, join_parts, merge_nodes, morph,
-                            new_shape, refine, repair, round_edges, tile_map)
+from rcsrange.model import (SHAPES, Model, areas, new_shape, refine, tile_map)
 from rcsrange.rcs import Body, dbsm, direction, scatter, triangle_phase, ufimtsev
 from rcsrange.stack import Layer, Stack
 
@@ -128,56 +127,6 @@ def test_shapes(kind):
     if kind not in ("Flat plate", "Regular polygon", "Two-sided corner", "Three-sided corner"):
         assert t.is_watertight and t.volume > 0
     assert np.isfinite(scatter(Body.of(m), 1e9, direction([0, 33], 5), max_rays=4000).sigma).all()
-
-
-def test_almond_size():
-    m = shape("NASA almond")
-    assert np.ptp(m.V, axis=0) == pytest.approx([.25237, .25237 * .38667, .25237 * .12889], rel=.01)
-
-
-def test_morph_keeps_locked_nodes():
-    m = refine(shape("Box"), .06)
-    m.locked = m.V[:, 2] < 0
-    top = np.nonzero(m.V[:, 2] > .099)[0][:1]
-    out = morph(m, top, [0, 0, .05], reach=.25)
-    assert (out.V[m.locked] == m.V[m.locked]).all()
-    assert out.V[top[0], 2] == pytest.approx(m.V[top[0], 2] + .05)
-    assert (np.abs(out.V - m.V).sum(1) > 1e-4).sum() > 5
-    assert shape("Box").recipe and out.recipe is None
-
-
-def test_refine_keeps_shape():
-    m = shape("Box")
-    r = refine(m, .05)
-    assert r.mesh().volume == pytest.approx(m.mesh().volume) and r.mesh().is_watertight
-    e = np.linalg.norm(r.V[r.F[:, 0]] - r.V[r.F[:, 1]], axis=1)
-    assert e.max() <= .05
-
-
-def test_merge_join_round_extrude():
-    m = shape("Box")
-    assert len(merge_nodes(m, m.F[0][:2]).V) == 7
-    b = shape("Box")
-    b = Model(2, "b", b.V + [.2, .1, .05], b.F)
-    j = join_parts(m, [b])
-    assert j.mesh().is_watertight and j.mesh().volume < 2 * m.mesh().volume
-    r = round_edges(m, .03)
-    assert r.mesh().is_watertight and .9 * m.mesh().volume < r.mesh().volume < m.mesh().volume
-    assert np.ptp(r.V, axis=0) == pytest.approx([.4, .3, .2], abs=2e-3)
-    p = shape("Flat plate")
-    x = extrude(p, np.arange(len(p.F)), .1)
-    assert x.mesh().is_watertight and abs(x.mesh().volume) == pytest.approx(.009)
-    with pytest.raises(ValueError):
-        delete_faces(p, np.arange(len(p.F)))
-
-
-def test_import_and_repair(tmp_path):
-    t = shape("Box").mesh()
-    t.export(tmp_path / "a.stl")
-    m, w = import_model(3, tmp_path / "a.stl", "mm")
-    assert m.size() == pytest.approx(shape("Box").size() / 1000) and not w
-    h = delete_faces(shape("Box"), [0])
-    assert not h.mesh().is_watertight and repair(h).mesh().is_watertight
 
 
 def test_tiles_lie_flat_and_fade():

@@ -68,7 +68,7 @@ def test_quick_sphere_and_wing_follow_theory():
     assert np.linalg.norm(r.flow, axis=1).max() == pytest.approx(1.5, rel=.03)
     V, F = wing(section.naca("0012"), 3, 1)
     q = W.Quick(W.prepare(V, F, 2400), .05)
-    lift = [q.run(a, re=3e6).lift for a in (0, 4)]
+    lift = [q.run(a, re=np.inf).lift for a in (0, 4)]            # the theory has no friction
     slope = 2 * np.pi * 6 / (2 + np.sqrt(4 + 36))                # Helmbold's formula, aspect ratio 6
     assert abs(lift[0]) < 1e-3 and lift[1] / np.radians(4) == pytest.approx(slope, rel=.06)
 
@@ -137,7 +137,7 @@ def test_detailed_is_symmetric_and_agrees_with_quick():
     assert abs(flow.solve(b, 0, .6, cells=1.5e6, re=3e6)[0].lift) < 2e-3
     V, F = wing(section.naca("0012"), 1.1963, .8059, .562, 30)
     fine = flow.solve(tunnel.whole(V, F), 4, .6, cells=4e6, re=3e6)[0]
-    quick = W.Quick(W.prepare(V, F, 2400), .6).run(4, re=3e6)
+    quick = W.Quick(W.prepare(V, F, 2400), .6).run(4, re=np.inf)        # neither takes lift away for friction
     assert fine.lift == pytest.approx(quick.lift, rel=.1)
 
 

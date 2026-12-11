@@ -5,6 +5,7 @@ import numpy as np
 
 from .const import C0
 from .physics import SEAWATER_DENSITY, band_emission
+from .project import need_waterproof
 from .rcs import Body, direction, scatter, unit
 from .simulate import Cancelled
 from .stack import flat_response, gather, sound_response
@@ -16,6 +17,8 @@ def _setup(p, model_id, sonar):
     m = p.model(model_id)
     if m is None:
         raise ValueError("Choose a model first")
+    if sonar:
+        need_waterproof(p, m)
     return m, Body.of(m), (SEAWATER_DENSITY, p.sound_speed()) if sonar else None
 
 

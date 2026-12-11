@@ -2,6 +2,8 @@
 
 Working notes on how the program should function. One fact per line where possible, so grep returns complete answers. Unfinished work is in [ROADMAP.md](../ROADMAP.md).
 
+- VIRTUAL ONLY, decided December 2026: there will be no physical test samples. Everything is checked against published results, exact solutions and other programs.
+
 ## What the program does
 - INPUT: a shape (mesh, CAD solid or drawn polygon), a layer stack per face, emitters, sensors, and the object's motion.
 - OUTPUT: received signal per emitter and sensor pair, RCS or target strength, absorbed power per layer, temperature, infrared emission.
@@ -53,6 +55,28 @@ Working notes on how the program should function. One fact per line where possib
 - CONDUCTION: one dimension, through the stack. Solved by its natural modes, so any time is exact without stepping. Nothing flows into the body behind (worst case). Surface loss 10 W/m^2 K unless changed.
 - STILL AIR LAYER: conduction only, no convection or radiation across the gap.
 - SCALE: 1 W/m^2 absorbed warms a surface about 0.1 K at a combined loss of 10 W/m^2 K.
+
+## Fast flight: friction, heat, growth and failure
+Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
+- NO SLIDING COEFFICIENT: the friction of air does not depend on the material, as the friction of one solid on another does. It depends on roughness, skin temperature, speed and air. So materials have no friction column; stacks have a finish.
+- FRICTION: smooth, .455 / log10(Re*)^2.58 (Prandtl and Schlichting). Rough, (1.89 + 1.62 log10(L/ks))^-2.5. Each is divided by T*/Te, and the larger governs. Local: (2 log10 Re* - .65)^-2.3 and (2.87 + 1.58 log10(x/ks))^-2.5.
+- REFERENCE TEMPERATURE (Eckert): T* = .5 (Tw + Te) + .22 (Tr - Te), with Sutherland viscosity at T*. For a wall that takes no heat this gives .746 of the slow-air friction at Mach 2, against .744 from 1 / (1 + .144 M^2)^.65, the formula used before.
+- ROUGHNESS: ks is the size of sand grains that slow the air as much. ks = 5.33 x RMS height, or 6.45 x average height Ra (Afzal, in Jaffer, arXiv 1810.05743, section 3.2). Finishes: data/aircraft/finishes.csv. Smooth paint is assumed until a finish is chosen, and the window says "assumed".
+- ROUGHNESS OF A PATTERN (Flack, Schultz and Barros 2020, Fig. 8): ks = 2.48 krms (1 + Sk)^2.24 where the heights lean to peaks (Sk > 0), 2.11 krms where they are even, 2.73 krms (2 + Sk)^-.45 where they lean to pits. krms and Sk are the RMS and skew of the outermost surface. Measured on random surfaces with Sk from -0.7 to 0.7, so it is an estimate for regular patterns. Coating and pattern add as the root of the sum of squares (our choice).
+- EVERYDAY SCALE: data/aircraft/roughness_scale.csv gives examples from mirror polish to pumice. The N grade is ISO 1302: N1 is Ra 0.025 um and each grade doubles it, with Ra = ks / 6.45.
+- RECOVERY: Tr = Te (1 + r .2 M^2), r = .71^(1/3), rising to 1 where a face points into the wind: r + (1 - r) cos^2.
+- HEAT FLOW: h = cf/2 x Pr^(-2/3) x rho V cp (Reynolds and Colburn), at the distance behind the nose, at least 1% of the length. Free-air speed and density everywhere. Turbulent from the nose.
+- RADIATION: emissivity x sigma x (T^4 - Tair^4), only where emissivity is known. The sky is taken to be as warm as the air, which is the hotter case.
+- TWO PLACES PER STACK: the hottest (nearest 5% to the nose, 95% most squarely into the wind) is checked for failure. The average place sets the echo.
+- SOAKING IN: one dimension, five slices per layer, implicit steps, properties at each layer's temperature. Starts as warm as the air at the first moment. No heat leaves at the back. Where density, conductivity or heat capacity is missing the wall takes its final temperature at once: the worst case, and said so.
+- GROWTH: expansion is the mean from room temperature. Layers are bonded, so all share one growth in the plane: e0 = sum(E' t a dT) / sum(E' t), E' = E / (1 - v). Stress = E' (e0 - a dT). Models are free of stress at 20 C, so cold air at height also loads a coating. Poisson's ratio is .3 where it is missing.
+- FAILURES: past the highest working temperature, softens, melts; stress over yield (bent for good); pull over breaking strength; stretch over stretch at break, for rubbers without a strength and stiffness; and peeling when the stored energy, sum(stress^2 t / E'), passes what the glue holds. The body's own skin is never reported. All stored energy counts, so peeling is called early rather than late.
+- GLUE: chosen for each stack: best for the temperature, Supreme 10HT epoxy, DOWSIL 93-076 silicone, or a typed energy. Best is the first in data/materials/adhesives.csv that bears the coldest and hottest temperature of the flight, or the hottest one. The epoxy comes first, up to 204 C, because it has the lower peel figure, so peeling is called early. Swapping the two rows makes silicone the default.
+- GLUE FAILURES: too hot, too cold (below its rating), or peeled by the stored energy. The Model tab and Report show the result with each glue side by side. The glue line is left out of the echo.
+- STEADY OR ALONG A PATH: the Model tab and Report use one temperature for the whole wall, for long flight at one height, up to Mach 4. The Test Range follows the path, so a short dash can survive a speed that long flight cannot.
+- NEVER CALLED SAFE: with any value missing, the verdict says it could not be fully checked. Values are held beyond the end of their table, with a note once the wall is 50 C past it.
+- WARM ECHO: layers thicken by 1 + a dT + 2v/(1 - v) (a dT - e0). Tiles and the body grow by the share e0. Conductivity and permittivity change where the table has a ratio. Up to 12 temperatures per flight, closer than an eighth of a wavelength of growth. Left out below 15 C of change. A metal body is still a perfect conductor.
+- SIZE OF THE EFFECT: a flat metal plate echoes with the fourth power of its growth, so 1% of growth is .17 dB. Thin tuned absorbers and narrow lobes shift more.
 
 ## Equations: sonar
 - WAVELENGTH: lambda = c/f. 50 kHz = 3 cm at 1500 m/s.
@@ -128,6 +152,7 @@ Working notes on how the program should function. One fact per line where possib
 
 ## Waterproofing (sonar mode)
 - RULE: the outermost layer must be rated waterproof, on every exposed face, edge and hole.
+- DECIDED December 2026: sonar refuses to run otherwise. This covers the simulation, heat map, report, sweeps and full sphere (`need_waterproof` in project.py). "Not rated" counts as not waterproof. Parts sealed inside a closed shell do not count, nor do stacks with a typed echo. An object that stays above the water is not checked.
 - ASSUMPTION: materials under the coating stay completely dry. Leaks are not modelled.
 - PRESSURE STILL APPLIES: a coating does not protect foam, balsa or cardboard from being crushed.
 - NYLON: absorbs some water, so it needs a coating.
@@ -158,6 +183,18 @@ Working notes on how the program should function. One fact per line where possib
 - CORRUGATED BOARD: liners plus wavy paper, solved as a pattern. Flute height = typed thickness - liners (2 for single, 3 for double). Double uses a C and a B flute, sharing the height in the ratio 3.6 : 2.5.
 - PAPER: 0.24 mm, worked out so that a C-flute board has the measured density, 139 of 696 kg/m3. Flat board (eps 1.93, tan 0.056) is taken as the paper.
 - CHECK: calculated boards fall inside the measured permittivity range of 1.17 to 1.24.
+- CARDBOARD ESTIMATE (no study found, see REFERENCES.md): calculated here from paper and flute shape, straight on, average of both polarizations. Paper is held at its 3 GHz value above 3 GHz, which is an assumption, so these are estimates. Cardboard lets nearly all radar through: it neither reflects nor absorbs much.
+
+| Board | Echo of the board alone at 3, 10, 35 GHz | Echo lost with metal behind it at 3, 10, 35 GHz |
+|---|---|---|
+| Flat, 1 mm | -31, -20, -12 dB | under 0.1, under 0.1, 0.3 dB |
+| C flute, 4.1 mm | -33, -26, -16 dB | under 0.1, 0.1, 0.2 dB |
+| Double (C and B), 6.8 mm | -29, -24, -19 dB | under 0.1, 0.3, 0.6 dB |
+
+- SEE-THROUGH SHELLS (`past_covers` in rcs.py): a cardboard drone is not an absorber. Radar passes the board and echoes from the motor, battery, wiring and payload. A stack counts as see-through when nothing is behind it (base Air), it has a layer, and none is a perfect conductor. Parts that share no node with a see-through face are the contents.
+- SEE-THROUGH, METHOD: total = whole model + t1 t2 (contents without the shell - contents that the shell leaves in view). t is the field left after the sheets between the contents and the emitter or receiver, by angle, averaged over the side of the contents that faces it. Sheets behind each other multiply.
+- SEE-THROUGH, LEFT OUT: delay in the sheets, their far walls, bounces between shell and contents, and metal painted onto part of the shell itself. A window cut as an opening keeps its own "behind" setting. Sonar does not use this.
+- INSIDE A SHELL: parts wholly inside a closed part meet no wind, so the wind tunnel and the heat of fast flight leave them out.
 - PATTERN PRESETS: data/textures/presets.csv holds the figures, rcsrange/presets.py makes the stacks. A stack remembers its preset, so the program says when it was changed, scaled, or used outside the tested range.
 - PRESET AGREEMENT: the chamber pyramids meet their 40 dB rating. The iron-filled pyramids and honeycombs do NOT match their paper (-36, -8 and -10 dB at best against -50, -13 and -37), because the paper gives no material values and a similar rubber is used.
 - SEALED HOLES: cylinders inside rubber with their own resonance, Leroy et al. 2009. Other holes sealed on all sides are not modelled.
@@ -174,7 +211,7 @@ Working notes on how the program should function. One fact per line where possib
 - HEAT MAP: each spot has a receiver as good as the emitter's own, pointed at the object. Uses the two-direction echo, air loss, hills and, for sound, bent paths. Equal to receivers in the simulation (tested). The emitter's own light on the ground is left out.
 
 ## Wind tunnel
-Air only. Leaves out engine power, fuel, airflow inside ducts, heat damage, and anything in water. Openings are closed over.
+Air only. Leaves out engine power, fuel, airflow inside ducts, and anything in water. Openings are closed over.
 - FILES: section.py (wing sections), wind.py (quick), flow.py (detailed), thrust.py, flight.py, tunnel.py (complete runs for the window).
 - BODY AXES: x to the nose, y to the left, z up. Nose-up moment and left side force are positive.
 - CHOICE: quick to Mach 0.7. Detailed covers Mach 0.1 to 2.3, and is the only choice above 0.7.
@@ -182,7 +219,8 @@ Air only. Leaves out engine power, fuel, airflow inside ducts, heat damage, and 
 - AIR: US Standard Atmosphere 1976, with a typed temperature offset.
 - WING SECTION: vortex panels (Kuethe and Chow), boundary layer by Thwaites, Michel and Head, drag by Squire and Young, separation by Kirchhoff's flat-plate rule. Separation at a shape factor of 1.8, the low end of the usual 1.8 to 2.4.
 - QUICK: potential panels with a trailing wake (Hess and Smith 1967; Katz and Plotkin 2001) on matched rows above and below, so a thin wing gets no false lift. Lift due to vortices over sharp edges swept more than 45 degrees: suction analogy (Polhamus 1966, 1971).
-- QUICK, DRAG: from lift (wake), friction (flat-plate formula), and blunt areas (least certain), shown apart.
+- QUICK, DRAG: from lift (wake), friction (flat-plate formula with finish and skin temperature, see "Fast flight"), and blunt areas (least certain), shown apart.
+- QUICK, LIFT LOST TO FRICTION: the section at a quarter of the span is calculated with and without its boundary layer, 2 degrees above no lift. That share of lift is kept, eased for short wings by (1 + 2/A) / (1 + 2k/A). About 4% on a wing of aspect ratio 6 at Re 6 million. Not used for wings that fly on vortices, or where no section can be cut; the result says which.
 - DETAILED: compressible finite volumes without friction on a stretched Cartesian grid, with the body immersed in the cells (Mittal and Iaccarino 2005). HLLC fluxes (Toro 1994), second order with a limiter, explicit local time steps. Starts on two coarser grids.
 - DETAILED, FRICTION: added afterwards from the quick method's formula. Stall and shock-induced separation are not shown.
 - DETAILED, SYMMETRY: half the model when there is no sideslip and the model is symmetrical.
@@ -205,12 +243,90 @@ Air only. Leaves out engine power, fuel, airflow inside ducts, heat damage, and 
 | Case | Result | Source |
 |---|---|---|
 | NACA 0012, Re 6 million, Mach 0.15, rough surface | Lift up to 11% high to 10 degrees. Drag .0079 against .0081 at 0 degrees. Stall at about 14 degrees and 1.45 against 16 to 17 and 1.6 | Ladson, NASA TM 4074 |
-| 65 degree delta, Mach 0.4, 4 to 25 degrees | Normal force reads high in both methods. Quick: by 8 to 24%, never more than 0.085. Detailed, 12 million cells: .163, .472 and 1.097 against .136, .423 and .941 at 4.2, 10.35 and 20.45 degrees, so 12 to 20% high. 30 million cells give .490 at 10.35 | NASA TM-4645 |
+| 65 degree delta, Mach 0.4, 4 to 25 degrees | Normal force reads high in both methods, most of all at the trailing edge (see below). Quick: by 8 to 24%, never more than 0.085. Detailed, 12 million cells: .163, .472 and 1.097 against .136, .423 and .941 at 4.2, 10.35 and 20.45 degrees, so 12 to 20% high. 30 million cells give .490 at 10.35 | NASA TM-4645 |
 | ONERA M6, Mach 0.84, 3.06 degrees, 12 million cells | Lift .277. Mean error in pressure coefficient .08 to .10 above and .02 to .07 below. Both shock waves appear. 49 seconds | AGARD AR-138 |
 | Wedge of 10 degrees, Mach 2 | Pressure .2523 against .2524, shock within 0.3 degrees | NACA 1135 equations |
 | Quick against detailed, swept wing, 4 degrees | Lift within 4% at Mach 0.3 and 1% at 0.6 | |
 | Quick against detailed, unswept wing, 4 degrees | Detailed 10% lower at Mach 0.3 and 6% lower at 0.6 | |
 | Choked flow | Within 0.1% | NASA Glenn's worked figure |
+
+### Wind tunnel: how other programs differ
+Compared in December 2026. "Tested" means our own code was run for this table. The fixes are in ROADMAP.md, section 10.
+
+| Subject | Ours | Others | Effect |
+|---|---|---|---|
+| Wall in the detailed method | Flat mirror image of the air | Pressure corrected for the curve of the wall (Dadone and Grossman 1994), or cells cut to the surface (Cart3D; Berger and Aftosmis 2012) | Tested: 4 to 9% of the lift of a section, depending on cell size |
+| Outer boundary | 12 body lengths, still air beyond | About 500 chords, or a vortex added at the boundary (NASA turbulence modelling resource; Thomas and Salas 1986) | Tested: 3 to 4% of the lift of a section |
+| Friction and lift | Quick: lift reduced by the share one section loses. Detailed: changes drag only | Solved with the flow (CFL3D, FUN3D, SU2, OpenFOAM), or added along strips | Tested on a section: 13 to 19% too much lift without it |
+| Wing section | Boundary layer and pressure take turns. No wake. Thwaites, Michel and Head | XFOIL and mfoil solve both at once, with the wake and a lag equation for turbulence (Drela 1989; Fidkowski 2022) | Tested: lift 5 to 11% high to 10 degrees |
+| Start of turbulence | Michel's formula, or a rough strip | Growth of waves up to a limit that depends on the tunnel's turbulence (XFOIL, mfoil) | Drag and stall. Not tested |
+| Stall | Kirchhoff's rule, and 0.9 x the section's stall for a wing | Turbulence model | Stall 2 to 3 degrees early on a section |
+| Vortex lift | Suction analogy, as in other quick programs | The same, or the vortex calculated directly | Reported to read high above about 20 degrees in other programs too (seen as a search extract) |
+| Flaps in the quick method | Surface turned, full ideal effect | AVL users type a gain below 1, from measured curves (Olson 2015) | Flaps too strong at large angles. Not tested |
+| Tunnel walls and model support | Left out: free air | Left out too, or modelled. Measurements are corrected, or kept raw | Part of any difference from a measurement |
+
+What good agreement looks like: seven programs gave the NACA 0012 at Mach 0.15 within 1% in lift and 4% in drag of each other with the same turbulence model (NASA turbulence modelling resource).
+
+**Detailed method on a NACA 0012 section, 4 degrees, no friction.** The reference is the panel method of section.py with the Karman-Tsien correction: lift .5133 at Mach 0.3, .6614 at Mach 0.6. Drag should be zero.
+
+| Mach | Wall | Boundary, chords | Smallest cell, chords | Lift error | False drag |
+|---|---|---|---|---|---|
+| 0.3 | Flat mirror, as now | 12 | .0235 | -19.1% | .0081 |
+| 0.3 | Flat mirror, as now | 12 | .0069 | -12.4% | .0022 |
+| 0.3 | Flat mirror, as now | 12 | .0029 | -9.4% | .0000 |
+| 0.3 | Flat mirror, as now | 60 | .0069 | -8.6% | .0017 |
+| 0.3 | Corrected for curve | 12 | .0235 | -10.8% | .0084 |
+| 0.3 | Corrected for curve | 12 | .0069 | -3.6% | .0037 |
+| 0.3 | Corrected for curve | 12 | .0029 | -5.8% | .0014 |
+| 0.3 | Corrected for curve | 60 | .0069 | -1.1% | .0030 |
+| 0.6 | Flat mirror, as now | 12 | .0235 | -23.9% | .0081 |
+| 0.6 | Flat mirror, as now | 12 | .0069 | -12.8% | .0022 |
+| 0.6 | Flat mirror, as now | 12 | .0029 | -10.0% | .0017 |
+
+- CURVED WALL, HOW TESTED: image pressure less rho V^2 x depth x 2 / radius, density by constant entropy, speed by constant total energy. A trial copy of the code, not in the program. 2D only, so the gain on a whole wing is not known yet.
+- CURVED WALL, STILL OPEN: the finest cells with the fix were worse than the middle ones (-5.8% against -3.6%), and the fix raises false drag. The wall needs more work than this one change.
+- SHARP EDGES: the curve correction has no meaning at a corner, so leave it off there.
+- STEPS: lift was still rising after 7,500 steps at the middle cell size, and settled by 15,000 to 20,000. Normal runs allow 3,000 to 6,000 on the finest cells, after starts on coarser ones.
+- AGREEMENT IS NOT ACCURACY: the detailed method loses lift to its wall and boundary, and the quick one had no lift loss from friction when they were compared. Part of their agreement comes from errors that differ.
+
+**65 degree delta wing, Mach 0.4: where the extra force is.** NASA's printed pressures (TM-4645, Appendix D, run 84), added up over the wing, give .393 at 10.3 degrees against .420 from the force gauge. The measurement therefore does not read low. Our detailed method gave .464 with 4 million cells.
+
+| Distance from the nose, root chords | .2 | .4 | .6 | .8 | .95 |
+|---|---|---|---|---|---|
+| NASA, lower less upper pressure | .648 | .598 | .504 | .382 | .063 |
+| Detailed method, the same | .676 | .630 | .549 | .433 | .168 |
+
+- DELTA WING, LIKELY CAUSE: the excess grows from 4% at the front to 13% at .8, and is largest next to the trailing edge, where the real wing carries almost nothing. Friction and the model's support, both left out, act there. Not proven.
+
+## Defences, missions and weather
+- RESPONSE RANGE: data/defence/systems.csv, published figures. The first system of each class is the default, the most advanced in service with a published figure. A radar is answered by the S-400 until another is chosen, a new defence is a Mistral 3.
+- WHY THE S-400, NOT THE S-500: the S-500 reaches further on paper (500 km, against ballistic missiles), but few are in service. It can be chosen.
+- GUESSED RANGES: the guess plus 150% of it, so 2.5 times the guess. defence.WINDOW = 1.5.
+- INSTANT ANSWER: no time is allowed for aiming or for the missile's flight. An alert inside the reach counts at once. This is the worst case for the aircraft.
+- ALERT: any radar that detects the aircraft alerts every defence on the range. A radar's or receiver's own weapon needs that radar's or receiver's own detection.
+- REACH AT A HEIGHT: distance along a slant, cut off above the system's ceiling. Weapons without their own radar also need a clear line over the terrain. The ring on the ground is sqrt(R^2 - rise^2), no further than the horizon sqrt(2 x 4/3 Re) (sqrt h1 + sqrt h2).
+- RINGS: the outer one, dashed and always blue, is the furthest a radar can detect. The inner one, solid, is where its weapon can answer an aircraft at the present height, and carries the colour. If they are equal the inner one is drawn 1.5% smaller.
+- RING STATES: Clear (blue) has not come within detection range. In range (yellow) is within it, but not detected within reach. Detected (red) was detected within reach, and stays. Passed (green) has left without that. A receiver's outer ring is the longest of the radars it listens to. With several aircraft the most serious state is shown.
+- FOG AND CLOUD, RADAR: ITU-R P.840-9, eqs. 2 to 10. Fog: 0.05 g/m3 at 300 m of sight and 0.5 at 50 m (p. 2), and a power law between. The path's share inside the layer counts. Ice cloud is left out, because ice hardly absorbs. Cloud water is spread evenly over the covered share of the sky.
+- FOG AND CLOUD, LIGHT: Kruse's rule, 3.912 / sight x (wavelength / 0.55 um)^-q, with Kim's q for fog. Clear air is 23 km of sight and thins with height over 1.2 km. Cloud: 1.5 x water / drop size. Cover under 62.5% (five eighths, a ceiling in aviation) is taken to leave gaps.
+- WEAPONS THAT NEED TO SEE: a heat seeker, camera or laser keeps its published range in clear air. In other weather its range is where the light lost, plus the spreading 2 ln R, equals that at the published range in clear air.
+- MISSIONS: data/aircraft/missions.csv, height and cruise speed. The first of each kind is the most advanced. Heights below 1000 m are measured from the ground. Guessed figures are named as guesses in the window.
+
+## Scope decisions (December 2026)
+- NO-CONTACT MODE: the aircraft sends no radio or radar, and its bays stay closed. Passive receivers hear only echoes.
+- THE AIRCRAFT ITSELF HOLDS: only its surface is tested. The body's skin sets how far everything grows, and is never reported as failing.
+- AFTER A FAILURE: the echo of a damaged model is left out. The run goes on with a whole model.
+- ONE NOZZLE: no roll control is planned for it.
+
+## Control surfaces and flight control: design decisions
+Planned, not built. ROADMAP.md, sections 6 and 11.
+- SHAPE STAYS FIXED: a control surface is an outline on the model with a hinge and a largest angle. Calculations turn its faces about the hinge. The saved model never changes.
+- ORDER OF USE: turned jets, then uneven thrust, then control surfaces. Each stage takes what the one before could not supply (daisy chain). The F-35 uses a related method, the cascaded generalized inverse (Cook and Gregory 2021).
+- HOW TO SOLVE ONE STAGE: least squares with limits on each port and on the total air flow. flight.hover already does this for one direction per port.
+- TOTAL AIR FLOW: the sum over all ports is at most the intake flow of thrust.balance. Each port is at most its choked flow.
+- BANK IN A TURN: tan(bank) = V^2 / (g R). Load = 1 / cos(bank).
+- STEP-BY-STEP RUN: simulate._pair works on arrays of times. Give it one time, and add the result to the kept record.
+- RANGE CLASSES: no single military standard exists. RUSI 2019 sorts radar-guided missile systems into short (to about 15 km), medium (to about 75 km) and long (to 400 km). Example: S-300, radar range 300 km and missile range 5 to 150 km.
 
 ## Testing
 - HIDDEN RUNS: quiet.py runs a command on a separate Windows desktop. Its windows cannot appear or take the keyboard and mouse. Use it for pytest, main.py check and built programs.

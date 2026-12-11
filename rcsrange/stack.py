@@ -62,6 +62,9 @@ class Stack:
     grid: object = None                   # an intake grid (grid.Grid) instead of layers
     preset: str | None = None             # published pattern this was made from, see presets.py
     preset_scale: float = 1.0
+    rough: float | None = None            # m, height of the sand grains that would slow the air as much; None = smooth paint
+    bond: float | None = None             # J/m2, energy that peels the layers off the body, for a glue of one's own
+    glue: str | None = None               # name of a glue in adhesives.csv; None = the best of them for the temperatures
 
     def textured(self):
         return not self.special() and any(l.textured() for l in self.layers)
@@ -378,5 +381,6 @@ def preset_stacks():
         "Laminated glass": [Layer(g, 3e-3), Layer(pvb, 0.76e-3), Layer(g, 3e-3)],
         "Bullet-resistant glass (example build)": [Layer(g, 6e-3), Layer(pvb, 1.52e-3), Layer(g, 6e-3),
                                                    Layer(pvb, 1.52e-3), Layer(g, 6e-3)],
+        "Cardboard shell, see-through (4 mm corrugated)": [Layer("Cardboard, corrugated", 4e-3)],
         "Salisbury screen (10 GHz)": [Layer(AIR, C0 / 10e9 / 4), Layer(AIR, 0.0, sheet_ohm=ETA0)],
     }

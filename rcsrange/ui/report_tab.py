@@ -277,6 +277,15 @@ class ReportTab(QWidget):
             P.add(label((f"The radar delivers {r['density']:.3g} W/m² at the object." if r["density"] else "Warming is for 1 W/m² arriving, because the radar's power is not known.")
                         + " It assumes 10 W/m²K of cooling, and relief is taken as level.", "muted"))
             self.studies.heat(P, r)
+        if r.get("fast"):
+            P.head("Fast flight")
+            P.add(Table(["Layers", "Height", "Speeds it lasts at"], [[x["stack"], f"{x['height']:.0f} m", x["verdict"]] for x in r["fast"]]))
+            each = [[x["stack"], f"{x['height']:.0f} m", g["glue"], g["verdict"]] for x in r["fast"] for g in x.get("glues") or []]
+            if each:
+                P.add(Table(["Layers", "Height", "Held by", "Speeds it lasts at"], each))
+            more = dict.fromkeys([f for x in r["fast"] for f in x["failures"]] + [f"{x['stack']}: missing values: {x['missing']}" for x in r["fast"] if x["missing"]]
+                                 + [f"{x['stack']}: {n}" for x in r["fast"] for n in x["notes"]])
+            P.add(label("\n".join("• " + x + "." for x in more), "muted"))
         P.head("Methods, warnings and assumptions")
         ps = preset(self.p.item(self.opt["seen"]).preset) if self.p.item(self.opt["seen"]) else None
         notes = r["methods"] + r["warnings"] + ([f"Sensor type: {ps['confidence']}"] if ps else [])
