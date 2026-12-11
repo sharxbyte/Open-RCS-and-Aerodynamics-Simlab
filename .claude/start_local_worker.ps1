@@ -1,4 +1,11 @@
+param([switch]$Watch)
+
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lmstudio.env.ps1"
 Set-Location (Split-Path -Parent $PSScriptRoot)
-python "$PSScriptRoot\local_worker.py"
+if ($Watch) {
+    python "$PSScriptRoot\local_worker.py" --watch
+} else {
+    python "$PSScriptRoot\local_worker.py"
+}
+exit $LASTEXITCODE

@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import pathlib
@@ -67,7 +68,7 @@ def save_tasks(tasks: list[dict]) -> None:
     )
 
 
-def process_once() -> None:
+def process_once() -> int | None:
     tasks = load_tasks()
     pending = [
         task
@@ -75,14 +76,14 @@ def process_once() -> None:
         if task.get("status") in (None, "pending", "failed")
     ]
     if not pending:
-        return
+        return None
 
     rc = subprocess.run(
         [sys.executable, str(RUNNER)],
         cwd=ROOT,
     ).returncode
     if rc == 0:
-        return
+        return 0
 
     tasks = load_tasks()
     error_text = (
@@ -112,11 +113,30 @@ def process_once() -> None:
     if changed:
         save_tasks(tasks)
 
+    return rc
 
-def main() -> int:
-    print("Watching .claude/test_queue.json (Ctrl+C to stop)...")
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run queued tests and optionally watch for more.")
+    parser.add_argument("--watch", action="store_true", help="keep watching the queue instead of exiting after one batch")
+    args = parser.parse_args(argv)
     print(f"LM Studio endpoint: {LMSTUDIO_URL}")
     print(f"LM Studio model: {LOCAL_MODEL}")
+    if not args.watch:
+        try:
+            result = process_once()
+        except (urllib.error.URLError, TimeoutError) as exc:
+            print(f"[worker error] LM Studio unavailable: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:
+            print(f"[worker error] {exc}", file=sys.stderr)
+            return 1
+        if result is None:
+            print("No pending test tasks.")
+            return 0
+        return result
+
+    print("Watching .claude/test_queue.json (Ctrl+C to stop)...")
     while True:
         try:
             process_once()
