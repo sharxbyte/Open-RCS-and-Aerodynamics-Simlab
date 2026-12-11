@@ -8,11 +8,13 @@ These were programmed using Visual Studio Code, with the assistance of Claude Co
 
 - Place objects, radar, sonar and receivers on a land, sea or mixed range, and play back who detects what.
 - Add air defences, fly documented missions past them in rain, fog or cloud, and see in coloured rings when the aircraft is detected within their reach.
-- Import a CAD solid or mesh, or build a shape. Round its edges, bend it, and cover it with textured layers of real materials.
+- Import a CAD solid or mesh (STEP, IGES, STL, OBJ, 3MF and others), or build a shape. Round its edges, bend it, and cover it with textured layers of real materials.
+- Make a heavy mesh light and watertight, by itself or with a threshold and a live preview, while its shape stays the same.
+- Sketch on the surface, and mark faces as a window, an intake or an exhaust.
 - See how much each layer reduces the echo, and how much comes from its material or its geometry.
 - See the echo against angle and frequency, where on the model it comes from, and how warm the layers get.
 - See the echo in every direction as a 3D graph, with the directions above a limit marked, and as a heat map on the ground or seabed.
-- Put a motor, battery or payload inside a see-through shell, such as a cardboard drone, and see what radar sees of it.
+- Test see-through shells, such as a cardboard drone, with or without parts inside.
 - Cut windows, thrust ports and intakes into a model, with or without a grid over the intake.
 - Search for layers that reflect least, start from published absorber patterns, and compare measured data with the calculation.
 - Put a wing section or a whole model in a wind tunnel, from a hover to Mach 2.3. See lift, drag, pressure and shock waves, and whether it can fly, glide or hover.

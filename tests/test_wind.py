@@ -257,7 +257,7 @@ def test_hover():
     assert r["change_over"]["need"][0] == pytest.approx(r["weight"], rel=.01)
     m.air["mass"] = 50000.0
     assert "% of the weight" in fly(m, "hover")["why"] and not fly(m, "hover")["ok"]
-    assert "no thrust port" in fly(Model(1, "D", *delta(), air=dict(mass=5.0)), "hover")["limit"]
+    assert "no exhaust" in fly(Model(1, "D", *delta(), air=dict(mass=5.0)), "hover")["limit"]
 
 
 def test_paths_are_checked():

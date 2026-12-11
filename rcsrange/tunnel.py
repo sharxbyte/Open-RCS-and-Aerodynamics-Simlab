@@ -351,7 +351,7 @@ def shape_key(m):
 
 
 def jets_key(m):
-    return [[f["name"], f.get("jet"), f.get("recovery"), openings.open_area(f), f["at"], f["n"]] for f in m.features if f["kind"] != "Window"]
+    return [[f["name"], f.get("jet"), f.get("recovery"), openings.flow_area(f), f["at"], f["n"]] for f in thrust.every(m)]
 
 
 def envelope_key(m):

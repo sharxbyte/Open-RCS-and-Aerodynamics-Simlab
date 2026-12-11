@@ -412,6 +412,7 @@ class Window(QMainWindow):
     def closeEvent(self, e):
         if self.may_leave():
             self.drop_copy()
+            self.model_tab.tools.wait()
             for w in (self.range_tab.view, self.model_tab.view, self.model_tab.sandwich, self.wind_tab.view, self.report_tab.view):
                 w.Finalize()
             e.accept()

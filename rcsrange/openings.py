@@ -16,8 +16,8 @@ import trimesh
 from . import cad
 from .grid import Grid
 from .materials import AIR, PEC
-from .model import Model, _parent_faces, _pieces, enclosed, face_geometry, refine, reflect, solid_of, whole_parts
-from .model import scaled as scaled_body
+from .model import Model, Surface, _parent_faces, _pieces, both_faces, enclosed, face_geometry, pieces, refine, reflect, solid_of, whole_parts
+from .model import scaled as scaled_body, turned as turned_body
 from .stack import Layer, Stack
 
 ROLES = ("window", "rim", "walls", "back", "grid")
@@ -149,8 +149,7 @@ def sink(f, X, d, s=1.0):
 # ---------------------------------------------------------------- cutting one opening
 
 def _plain_body(m):
-    from .rcs import Body
-    return Body.of(replace(m, stacks=[Stack()] * len(m.stacks), features=[], bare=None))
+    return Surface(m)
 
 
 def _reach(m, f, P, code):
@@ -296,8 +295,8 @@ def _unzip(V, F, src, tol):
         ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
         F, src = F[ok].copy(), src[ok]
         e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
-        have = set(map(tuple, e.tolist()))
-        lone = [i for i, (a, b) in enumerate(e.tolist()) if (b, a) not in have]
+        k = len(V) + 1
+        lone = np.nonzero(~np.isin(e[:, 1] * k + e[:, 0], e[:, 0] * k + e[:, 1]))[0].tolist()
         pts = np.unique(e[lone]) if lone else []
         split, tree = {}, cKDTree(V[pts]) if lone else None
         for i in lone:
@@ -561,6 +560,127 @@ def scaled(m: Model, k):
     return build(scaled_body(body_of(m), k), fs)
 
 
+def turned(m: Model, R):
+    """The model and its openings, turned so that another side is the front."""
+    R = np.asarray(R, float)
+    if m.bare is None:
+        return turned_body(m, R)
+    fs = []
+    for f in painted(m):
+        g = {**f, "at": (R @ f["at"]).tolist(), "n": (R @ f["n"]).tolist()}
+        _, u, v, _ = frame(g)
+        w = R @ frame(f)[1]                            # where the outline's width direction went
+        fs.append({**g, "turn": float((f["turn"] + np.degrees(np.arctan2(w @ v, w @ u)) + 180) % 360 - 180)})
+    return build(turned_body(body_of(m), R), fs)
+
+
+# ---------------------------------------------------------------- faces that were said to be something
+
+def mark(m: Model, faces, part):
+    """Say what chosen faces are. Each window, intake and exhaust gets a stack of its own, so its layers can be set."""
+    faces = both_faces(m, faces)
+    if not len(faces):
+        raise ValueError("Choose the faces first")
+    if (m.opens[faces] >= 0).any():
+        raise ValueError(MINE)
+    stacks, fs = list(m.stacks), m.face_stack.copy()
+    plain = np.array([s.part == part and not (part == "Body" and s.special()) for s in stacks])
+    here = fs[faces]
+    if part == "Body":
+        use = np.bincount(fs[m.opens < 0], minlength=len(stacks)) * plain                   # what covers most of the body
+        j = int(use.argmax()) if use.any() else int(plain.argmax()) if plain.any() else None
+    else:
+        j = int(here[plain[here]][0]) if plain[here].any() else None                          # chosen together with one that is there
+    if j is None:
+        names, i = {s.name for s in stacks}, 1
+        while (name := part if i == 1 else f"{part} {i}") in names:
+            i += 1
+        stacks.append({"Window": Stack(name, PEC, [Layer("Window glass (annealed, 2.22 mm)", 5e-3)], part=part),
+                       "Intake": Stack(name, fixed_db=ENGINE_DB, part=part)}.get(part, Stack(name if part != "Body" else "Bare metal", part=part)))
+        j = len(stacks) - 1
+    fs[faces] = j
+    keep = [i for i, s in enumerate(stacks) if s.part == "Body" or (fs == i).any()]                      # marks nobody uses go
+    to = np.full(len(stacks), 0)
+    to[keep] = np.arange(len(keep))
+    feats = [{**f, "stacks": {k: int(to[v]) for k, v in f["stacks"].items()}} for f in painted(m)]
+    return replace(m, face_stack=to[fs], stacks=[stacks[i] for i in keep], features=feats)
+
+
+def marked(m: Model):
+    """The marked intakes and exhausts as openings: one for every patch of faces that hang together."""
+    out = []
+    for i, s in enumerate(m.stacks):
+        if s.part not in ("Intake", "Exhaust"):
+            continue
+        F = m.F[m.face_stack == i]
+        if not len(F):
+            continue
+        lab = pieces(Model(0, "", m.V, F))
+        ids = np.unique(lab)
+        for k, p in enumerate(ids if len(ids) <= 50 else []):
+            t = m.V[F[lab == p]]
+            w = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]) / 2
+            size, a = float(np.linalg.norm(w.sum(0))), np.linalg.norm(w, axis=1)
+            if size <= 0:
+                continue
+            n = w.sum(0) / size
+            out.append({**new_feature("Intake" if s.part == "Intake" else "Thrust port", np.average(t.mean(1), axis=0, weights=a), n, "Circle", 2 * np.sqrt(size / np.pi)),
+                        "name": s.name + (f", part {k + 1}" if len(ids) > 1 else ""), "both": False, "area": size, "stack": i,
+                        **({"jet": s.jet} if s.jet else {}), **({"recovery": s.recovery} if s.recovery is not None else {})})
+    return out
+
+
+def flow_area(f):
+    """Open area of a cut or a marked opening, m2."""
+    return f["area"] if "area" in f else open_area(f)
+
+
+def _drape(m, f, code):
+    """Draw an outline onto a mesh as if it were cloth: every face under it that can be seen from outside, small steps and all."""
+    P, b, a, size = ring(f), Surface(m), axis(f), m.size()
+    lo, hi = P.min(0), P.max(0)
+    g = np.stack(np.meshgrid(*(np.linspace(lo[i], hi[i], 27)[1:-1] for i in (0, 1))), -1).reshape(-1, 2)
+    Q = np.vstack([P.mean(0) + (P - P.mean(0)) * .99, g])
+    Q = Q[inside(P, Q)]
+    wide = float((hi - lo).max())
+    start = .75 * wide + 1e-3 * size
+    hit = b.hit(lift(f, Q, start), -a)
+    if not (hit >= 0).any():
+        raise ValueError("The outline misses the surface")
+    o, h = lift(f, Q, start)[hit >= 0], hit[hit >= 0]
+    top = start - ((o - b.t[h, 0]) * b.n[h]).sum(1) / (b.n[h] @ a)
+    mid = float(np.median(top))
+    top = top[np.abs(top - mid) < wide]                # rays past the rim of the model reach things far behind
+    room = .02 * wide + 1e-5 * size
+    low, high = float(top.min()) - room, float(top.max()) + room
+    m = _split(m, f, P, low, high)
+    t, n, _ = face_geometry(m.V, m.F)
+    q, h = flat(f, t.mean(1))
+    on = inside(P, q) & (h > low) & (h < high) & ((n @ a > -.2) | b.open)
+    if not on.any():
+        raise ValueError("The outline misses the surface")
+    return replace(m, opens=np.where(on, code, m.opens))
+
+
+def imprint(m: Model, f):
+    """(model, faces): an outline drawn onto the surface, so that what is inside it becomes faces of its own."""
+    f, got = {**f, "kind": "Window"}, []
+
+    def draw(b, *_):
+        x, put = b, apply if b.cad else _drape
+        for c, g in ((0, f), (8, mirrored(b, f))):
+            x = x if g is None else put(x, g, c)
+        if b.mesh().is_watertight and not x.mesh().is_watertight:
+            raise ValueError("The outline could not be drawn cleanly. Move its points a little")
+        got.append((x, x.opens >= 0))
+        return replace(x, opens=np.full(len(x.F), -1))
+    new = through(m, draw)
+    x, on = got[0]
+    if m.bare is not None:                             # the openings were cut again, so the faces have new numbers
+        on = on[nearest(x, new)] & (new.opens < 0)
+    return new, np.nonzero(on)[0]
+
+
 def behind(m: Model):
     """[(the model with an open duct where a grid is, which faces are that duct, the number of the grid's stack, its two axes)] for every covered intake."""
     out = []
@@ -574,7 +694,8 @@ def behind(m: Model):
 
 def notes(m: Model):
     """Assumptions the openings add to a result."""
-    out = []
+    out = [f"{s.name}: faces marked as an intake echo {-s.fixed_db:g} dB less than flat metal, as an engine face does" for i, s in enumerate(m.stacks)
+           if s.part == "Intake" and s.fixed_db is not None and (m.face_stack == i).any()]
     for f in m.features:
         n = f["name"]
         if f["kind"] == "Window" and f["behind"] == "Open":

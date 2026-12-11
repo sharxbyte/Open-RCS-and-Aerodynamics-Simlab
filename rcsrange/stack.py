@@ -49,6 +49,9 @@ class Layer:
         return f"Resistive sheet, {self.sheet_ohm:g} ohm" if self.sheet_ohm else self.material
 
 
+PARTS = ("Body", "Window", "Intake", "Exhaust")
+
+
 @dataclass
 class Stack:
     name: str = "Bare metal"
@@ -65,6 +68,9 @@ class Stack:
     rough: float | None = None            # m, height of the sand grains that would slow the air as much; None = smooth paint
     bond: float | None = None             # J/m2, energy that peels the layers off the body, for a glue of one's own
     glue: str | None = None               # name of a glue in adhesives.csv; None = the best of them for the temperatures
+    part: str = "Body"                    # what its faces are: one of PARTS
+    jet: dict | None = None               # engine settings of an exhaust, see thrust.JET
+    recovery: float | None = None         # share of pressure an intake keeps
 
     def textured(self):
         return not self.special() and any(l.textured() for l in self.layers)

@@ -284,8 +284,41 @@ def whole_parts(m: Model, faces):
 
 def scaled(m: Model, k):
     if not m.cad:
-        return m.edited(V=m.V * k)
-    return replace(m, V=m.V * k, recipe=None, cad=dict(m.cad, scale=m.cad["scale"] * k), mirror=m.mirror and (*m.mirror[:3], m.mirror[3] * k))
+        return m.edited(V=m.V * k, mirror=m.mirror and (*m.mirror[:3], m.mirror[3] * k), air=_moved_air(m, lambda c: c * k))
+    return replace(m, V=m.V * k, recipe=None, cad=dict(m.cad, scale=m.cad["scale"] * k), mirror=m.mirror and (*m.mirror[:3], m.mirror[3] * k),
+                   air=_moved_air(m, lambda c: c * k))
+
+
+def _moved_air(m, fn):
+    """The flight settings with their centre of gravity moved along with the model."""
+    return {**m.air, "cg": fn(np.asarray(m.air["cg"], float)).tolist()} if m.air and m.air.get("cg") is not None else m.air
+
+
+FRONTS = {"Front": (1, 0, 0), "Back": (-1, 0, 0), "Left": (0, 1, 0), "Right": (0, -1, 0), "Top": (0, 0, 1), "Bottom": (0, 0, -1)}
+
+
+def facing(front, up=None):
+    """The turn that brings a direction to the nose (+x), and another as near as it can to the top (+z)."""
+    x = np.asarray(front, float) / np.linalg.norm(front)
+    if up is None:
+        up = (0, 0, 1) if abs(x[2]) < .9 else (-np.sign(x[2]), 0, 0)            # a nose that pointed up tips forward
+    z = np.asarray(up, float) - (np.asarray(up, float) @ x) * x
+    if np.linalg.norm(z) < 1e-9:
+        raise ValueError("The front and the top cannot be the same side")
+    z /= np.linalg.norm(z)
+    return np.stack([x, np.cross(z, x), z])
+
+
+def turned(m: Model, R):
+    """The model turned about the middle of its place. R: rows are the new axes in the old ones."""
+    R = np.asarray(R, float)
+    turn = lambda V: V @ R.T
+    more = dict(V=turn(m.V), recipe=None, face_dir=None, mirror=m.mirror and (*turn(np.asarray(m.mirror[:3], float)).round(12).tolist(), m.mirror[3]),
+                first=(turn(m.first[0]), m.first[1]), air=_moved_air(m, turn))
+    if not m.cad:
+        return m.edited(**more)
+    shift = turn(np.asarray(m.cad["shift"], float))
+    return replace(m, **more, cad=dict(m.cad, data=cad.to_bytes(cad.turned(solid_of(m), R)), shift=shift.tolist()))
 
 
 def _move_solid(m, nodes, delta):
@@ -517,28 +550,41 @@ def find_symmetry(m: Model, points=1500):
 # ---------------------------------------------------------------- import, export, repair
 
 IMPORT_TYPES = (".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".off") + cad.CAD_TYPES
-KNOWN_UNIT = (".step", ".stp", ".iges", ".igs")          # these files say which unit they use
+KNOWN_UNIT = (".step", ".stp", ".iges", ".igs", ".3mf")          # these files say which unit they use
 
 
-def import_model(mid, path, unit="m"):
+def import_model(mid, path, unit="m", progress=lambda x: None):
     """Returns (model, warnings)."""
+    from . import simplify
     path = Path(path)
     if path.suffix.lower() in cad.CAD_TYPES:
         return _import_cad(mid, path, .001 if path.suffix.lower() in KNOWN_UNIT else UNITS[unit])
-    m = trimesh.load(path, force="mesh")
+    warn = []
+    if path.suffix.lower() == ".3mf":
+        from . import threemf
+        m = trimesh.Trimesh(*threemf.read(path, lambda x: progress(.5 * x)), process=False)
+        unit = "m"
+    else:
+        m = trimesh.load(path, force="mesh")
+    progress(.5)
     if not isinstance(m, trimesh.Trimesh) or len(m.faces) == 0:
         raise ValueError(f"{path.name} holds no surface that can be read")
+    if len(m.faces) > simplify.MANY:
+        n0 = len(m.faces)
+        V, F, d = simplify.thin(np.asarray(m.vertices, float), np.asarray(m.faces, np.int64))
+        m = trimesh.Trimesh(V, F, process=False)
+        warn.append(f"The file has {n0:,} faces. They were reduced to {len(F):,}, and no surface moved by more than about {d * UNITS[unit] * 1000:.2g} mm")
     n0 = len(m.faces)
     m.merge_vertices(merge_tex=True, merge_norm=True)
     m.update_faces(m.unique_faces() & m.nondegenerate_faces())
     m.remove_unreferenced_vertices()
-    warn = []
+    progress(.7)
     if len(m.faces) < n0:
         warn.append(f"Removed {n0 - len(m.faces)} duplicate or empty faces")
     if not m.is_winding_consistent:
         warn.append("Some faces pointed the wrong way and were turned round")
     if not m.is_watertight:
-        warn.append("The shape has holes or open edges, so it is treated as thin sheets. Use Repair to try closing them")
+        warn.append("The shape has holes or open edges, so it is treated as thin sheets. Auto, under Simplify, can close them")
     trimesh.repair.fix_normals(m, multibody=True)
     V = np.asarray(m.vertices) * UNITS[unit]
     c = (V.min(0) + V.max(0)) / 2
@@ -662,28 +708,94 @@ def _as_rigid(m, move, free, rounds=12):
 
 
 def merge_close(m: Model, distance, nodes=None):
-    """Join every group of nodes that lie within a distance of each other. Locked nodes keep their place."""
+    """Join nodes in groups no wider than a distance. Locked nodes keep their place.
+
+    A group is put back where joining it would turn a face over, or tear a closed shape open. So the surface stays whole
+    and the right way out, however large the distance is.
+    """
     from scipy.spatial import cKDTree
-    pick = np.arange(len(m.V)) if nodes is None or not len(nodes) else np.unique(np.asarray(nodes, int))
-    pair = cKDTree(m.V[pick]).query_pairs(distance, output_type="ndarray")
-    if not len(pair):
+    pick = np.arange(len(m.V)) if nodes is None or not len(nodes) else both_nodes(m, nodes)
+    if len(pick) < 2 or distance <= 0:
         return m
-    g = sp.coo_matrix((np.ones(len(pair)), (pair[:, 0], pair[:, 1])), (len(pick), len(pick)))
-    k, lab = sp.csgraph.connected_components(g, directed=False)
-    to, V = np.arange(len(m.V)), m.V.copy()
-    for q in np.nonzero(np.bincount(lab) > 1)[0]:
-        s = pick[lab == q]
-        lock = s[m.locked[s]]
-        if len(lock) > 1 and np.ptp(m.V[lock], axis=0).max() > 0:
-            raise ValueError("Two locked nodes are closer than that distance. Unlock one, or use a shorter distance")
-        to[s] = lock[0] if len(lock) else s[0]
-        if not len(lock):
-            V[s[0]] = m.V[s].mean(0)
-    F = to[m.F]
-    ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
-    if not ok.any():
-        raise ValueError("That distance is larger than the whole shape")
-    return _compact(m, V, F[ok], m.face_stack[ok], m.face_dir[ok], m.locked)
+    some = pick[:: max(1, len(pick) // 2000)]
+    near = cKDTree(m.V[pick])
+    if near.query_ball_point(m.V[some], distance, return_length=True).mean() > 400:
+        raise ValueError("That distance would join hundreds of nodes into one. Use a shorter distance, or Simplify, which keeps the shape")
+    C, R, W, hold = m.V[pick].copy(), np.zeros(len(pick)), np.ones(len(pick)), m.locked[pick].copy()      # centre, radius and size of each group
+    lead, live = np.arange(len(pick)), np.arange(len(pick))
+    for _ in range(60):                                # the nearest groups join first, as long as the result is narrow enough
+        tree = cKDTree(C[live])
+        d, j = tree.query(C[live], k=min(8, len(live)), distance_upper_bound=distance * (1 + 1e-9))
+        if len(live) < 2:
+            break
+        i = np.repeat(np.arange(len(live)), d.shape[1])
+        d, j = d.ravel(), j.ravel()
+        ok = np.isfinite(d) & (i != j)
+        i, j, d = live[i[ok]], live[j[ok]], d[ok]
+        ok = (d + R[i] + R[j] <= distance * (1 + 1e-9)) & ~(hold[i] & hold[j] & (d > 0))
+        i, j, d = i[ok], j[ok], d[ok]
+        if not len(i):
+            break
+        o = np.lexsort((np.maximum(i, j), np.minimum(i, j), d))
+        best = np.full(len(C), len(o))
+        pair = np.minimum(i, j) * len(C) + np.maximum(i, j)
+        _, first = np.unique(pair[o], return_index=True)
+        o = o[np.sort(first)]
+        rank = np.arange(len(o))
+        np.minimum.at(best, i[o], rank)
+        np.minimum.at(best, j[o], rank)
+        o = o[(best[i[o]] == rank) & (best[j[o]] == rank)]
+        a, b = np.minimum(i[o], j[o]), np.maximum(i[o], j[o])
+        a, b = np.where(hold[b], b, a), np.where(hold[b], a, b)
+        new = np.where(hold[a][:, None], C[a], (C[a] * W[a][:, None] + C[b] * W[b][:, None]) / (W[a] + W[b])[:, None])
+        R[a] = np.maximum(np.linalg.norm(new - C[a], axis=1) + R[a], np.linalg.norm(new - C[b], axis=1) + R[b])
+        C[a], W[a] = new, W[a] + W[b]
+        lead[b] = a
+        live = np.setdiff1d(live, b, assume_unique=True)
+    while (lead[lead] != lead).any():
+        lead = lead[lead]
+    if (lead == np.arange(len(lead))).all():
+        return m
+    to = np.arange(len(m.V))
+    to[pick] = pick[lead]
+    group = np.full(len(m.V), -1)
+    group[pick] = lead
+    group[np.isin(group, np.nonzero(np.bincount(lead, minlength=len(pick)) < 2)[0])] = -1
+    _, n0, a0 = face_geometry(m.V, m.F)
+    whole = _whole(m.F)
+    at = m.V.copy()
+    at[pick] = C
+    for _ in range(40):
+        V = np.where((to == np.arange(len(to)))[:, None] & (group >= 0)[:, None], at, m.V)
+        F = to[m.F]
+        ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
+        _, n1, a1 = face_geometry(V, F)
+        bad = np.unique(m.F[ok & (a0 > 0) & ((n0 * n1).sum(1) < .2)])
+        if whole:                                      # faces that came to lie back to back go together, then nothing may be open
+            s, c = np.unique(np.sort(F[ok], 1), axis=0, return_inverse=True, return_counts=True)[1:]
+            ok[np.nonzero(ok)[0][c[s.reshape(-1)] == 2]] = False
+            e = np.sort(np.concatenate([F[ok][:, [0, 1]], F[ok][:, [1, 2]], F[ok][:, [2, 0]]]), 1)
+            k, c = np.unique(e, axis=0, return_counts=True)
+            bad = np.union1d(bad, np.nonzero(np.isin(to, k[c != 2]))[0])
+        undo = np.unique(group[bad])
+        undo = undo[undo >= 0]
+        if not len(undo):
+            if not ok.any():
+                raise ValueError("That distance is larger than the whole shape")
+            if whole and not _whole(F[ok]):
+                break
+            return _compact(m, V, F[ok], m.face_stack[ok], m.face_dir[ok], m.locked)
+        back = np.isin(group, undo)
+        to[back], group[back] = np.nonzero(back)[0], -1
+    raise ValueError("Nodes cannot be joined at that distance without damaging the surface. Use Simplify, which keeps the shape")
+
+
+def _whole(F):
+    """Whether every edge lies between two faces that run along it in opposite directions."""
+    n = int(F.max()) + 1 if len(F) else 0
+    a, b = F.ravel(), np.roll(F, -1, 1).ravel()
+    k, r = np.sort(a * n + b), np.sort(b * n + a)
+    return bool(len(F)) and not (k[1:] == k[:-1]).any() and np.array_equal(k, r)
 
 
 def merge_nodes(m: Model, nodes):
@@ -1188,6 +1300,26 @@ def face_geometry(V, F):
     return t, n / np.maximum(a, 1e-300)[:, None], a / 2
 
 
+class Surface:
+    """A model's faces made ready for finding what a ray hits, and nothing else."""
+
+    def __init__(self, m: Model):
+        from embreex import rtcore_scene
+        from embreex.mesh_construction import TriangleMesh
+        self.V, self.F = m.V, m.F
+        self.t, self.n, self.area = face_geometry(m.V, m.F)
+        a, b, k = m.F.ravel(), np.roll(m.F, -1, 1).ravel(), len(m.V) + 1
+        self.open, self.size = not np.array_equal(np.sort(a * k + b), np.sort(b * k + a)), m.size()
+        self.scene = rtcore_scene.EmbreeScene()
+        TriangleMesh(self.scene, self.t.astype(np.float32))
+
+    def hit(self, o, d):
+        """First face hit by each ray, or -1."""
+        if len(o) == 0:
+            return np.zeros(0, int)
+        return np.asarray(self.scene.run(o.astype(np.float32), np.ascontiguousarray(np.broadcast_to(d, o.shape)).astype(np.float32)), int)
+
+
 def _adjacency(m: Model):
     """Pairs of faces sharing an edge, the edge's nodes, and edges with a single face."""
     e = np.concatenate([m.F[:, [0, 1]], m.F[:, [1, 2]], m.F[:, [2, 0]]])
@@ -1202,14 +1334,26 @@ def _adjacency(m: Model):
     return np.stack([f[s], f[s + 1]], 1), k[s], k[start[count == 1]], f[start[count == 1]]
 
 
-def areas(m: Model):
-    """Label faces by smooth area: no sharp edge inside, and one stack."""
+def areas(m: Model, crease=CREASE):
+    """Label faces by smooth area: no edge sharper than the crease inside, and one stack."""
     _, n, _ = face_geometry(m.V, m.F)
     pair, _, _, _ = _adjacency(m)
-    ok = ((n[pair[:, 0]] * n[pair[:, 1]]).sum(1) > np.cos(CREASE)) & (m.face_stack[pair[:, 0]] == m.face_stack[pair[:, 1]])
+    ok = ((n[pair[:, 0]] * n[pair[:, 1]]).sum(1) > np.cos(crease)) & (m.face_stack[pair[:, 0]] == m.face_stack[pair[:, 1]])
     p = pair[ok]
     g = sp.coo_matrix((np.ones(len(p)), (p[:, 0], p[:, 1])), (len(m.F), len(m.F)))
     return sp.csgraph.connected_components(g, directed=False)[1]
+
+
+def patches(m: Model):
+    """(areas, crease) for choosing by hand. Where rounded edges and panel lines would run nearly the whole surface together,
+    the crease is made finer until they no longer do."""
+    first, (_, _, a) = None, face_geometry(m.V, m.F)
+    for k in (CREASE,) if m.cad else (CREASE, np.radians(15), np.radians(8)):
+        lab = areas(m, k)
+        first = (lab, k) if first is None else first
+        if np.bincount(lab, a).max() < .6 * a.sum():
+            return lab, k
+    return first
 
 
 @dataclass

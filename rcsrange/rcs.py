@@ -322,8 +322,7 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
         share, e_share = [(x * np.conj(tot)).real / abs(tot) ** 2 for x in (part, e)]
     if do_sbr:
         methods.append("Multiple bounces")
-    if body.model.features:
-        warn += openings.notes(body.model)
+    warn += openings.notes(body.model)
     if ducts and not water:
         x, y = past_covers(body, f, to_tx, to_rx, r_tx, r_rx, pol, pol_rx, mats, edges, bounces, stacks, gpu, warn, max_rays0)
         field_, loose = field_ + x, loose + y

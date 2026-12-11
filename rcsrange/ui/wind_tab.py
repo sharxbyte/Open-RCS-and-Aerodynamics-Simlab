@@ -8,7 +8,7 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
-from .. import flight, flow, gpu, hot, section, thrust, tunnel
+from .. import flight, flow, gpu, hot, openings, section, thrust, tunnel
 from .. import wind as W
 from ..rcs import dbsm
 from . import theme
@@ -116,9 +116,17 @@ class WindTab(QWidget):
         return f
 
     def feature(self, i, k, jet=True):
+        """Change a setting of a cut opening (i: its number), or of marked faces (i: their stack, with the name)."""
         def f(v):
             self.win.begin("Change thrust", f"{self.opt['model']}port{i}{k}")
             m, j = self.m, self.p.models.index(self.m)
+            if isinstance(i, tuple):
+                s = m.stacks[i[0]]
+                new = replace(s, jet={**thrust.JET, **(s.jet or {}), k: v}) if jet else replace(s, recovery=v)
+                self.p.models[j] = replace(m, stacks=[new if n == i[0] else x for n, x in enumerate(m.stacks)])
+                self.win.touch()
+                QTimer.singleShot(0, self.build)
+                return
             q = dict(m.features[i])
             q.update({"jet": {**thrust.jet_of(q), k: v}} if jet else {k: v})
             self.p.models[j] = replace(m, features=[q if n == i else x for n, x in enumerate(m.features)])
@@ -235,11 +243,17 @@ class WindTab(QWidget):
             P.field("Height above the ground", Number(o["ground"], "m", 1, 0, 1e4, 2, .5, self.put("ground")))
         else:
             self.control_list(P, s)
-        ports = [(i, f) for i, f in enumerate(m.features) if f["kind"] != "Window"]
+        ports, done = [(i, f) for i, f in enumerate(m.features) if f["kind"] != "Window"], set()
+        for f in openings.marked(m):                   # patches of one stack share their settings
+            if f["stack"] not in done:
+                done.add(f["stack"])
+                ports.append(((f["stack"],), {**f, "name": m.stacks[f["stack"]].name}))
         if o["flight"] != "gliding":
             P.head("Thrust")
             if not any(f["kind"] == "Thrust port" for _, f in ports):
-                P.add(label("This model has no thrust port. Add ports and intakes under Shape in the Model tab.", "muted"))
+                P.add(label("This model has no exhaust. In the Model tab, choose its faces and mark them as an exhaust, or cut a thrust port.", "muted"))
+            elif any(f["kind"] == "Intake" for _, f in ports):
+                P.add(label("The model has an intake and an exhaust, so it is taken to have an engine. Its settings start from usual values.", "muted"))
             for i, f in ports:
                 P.add(label(f["name"], wrap=False))
                 if f["kind"] == "Intake":

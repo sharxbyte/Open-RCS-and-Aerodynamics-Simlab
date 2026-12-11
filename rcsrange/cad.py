@@ -537,6 +537,15 @@ def moved(shape, scale=1.0, shift=(0, 0, 0)):
     return BRepBuilderAPI_Transform(shape, b.Multiplied(a), True).Shape()
 
 
+def turned(shape, R):
+    """Turned about the origin by a 3 x 3 rotation."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Trsf
+    t = gp_Trsf()
+    t.SetValues(*(float(x) for r in np.asarray(R) for x in (*r, 0)))
+    return BRepBuilderAPI_Transform(shape, t, True).Shape()
+
+
 def mirrored(shape, point, normal):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.gp import gp_Ax2, gp_Dir, gp_Trsf

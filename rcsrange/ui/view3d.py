@@ -13,8 +13,8 @@ from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray 
 from vtkmodules.vtkCommonCore import vtkPoints  # noqa: E402
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyData  # noqa: E402
 from vtkmodules.vtkCommonMath import vtkMatrix4x4  # noqa: E402
-from vtkmodules.vtkRenderingCore import (vtkActor, vtkBillboardTextActor3D, vtkPolyDataMapper, vtkRenderer,  # noqa: E402
-                                         vtkTextActor, vtkTexture)
+from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkBillboardTextActor3D, vtkCoordinate, vtkPolyDataMapper,  # noqa: E402
+                                         vtkPolyDataMapper2D, vtkRenderer, vtkTextActor, vtkTexture)
 
 from . import theme  # noqa: E402
 
@@ -36,14 +36,15 @@ def _poly(V):
 
 
 class View3D(QVTKRenderWindowInteractor):
-    """Left drag turns, middle or Shift+left drag moves, wheel zooms.
+    """Right drag turns, middle drag moves, wheel up zooms in. A click without a drag selects, with the right or the left button.
 
-    grab, if set, is called with (event name, position, buttons, modifiers) and may
+    A left drag draws a lasso where can_lasso is set, and turns the view elsewhere. grab_mouse, if set, is called with (event name, position, buttons, modifiers) and may
     return True to take over the mouse, for placing, dragging and brushing.
     """
     moved = Signal()                     # camera changed
     clicked = Signal(QPointF, object)    # a click that was not a drag
     hovered = Signal(QPointF)
+    lassoed = Signal(object, object)     # corners on the widget (n, 2), and the modifiers held at the end
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -56,7 +57,7 @@ class View3D(QVTKRenderWindowInteractor):
         self.min_dist, self.max_dist = 1e-4, 1e7
         self._last = self._press = None
         self._taken = False
-        self.lock_turn = False
+        self.can_lasso, self._loop = False, None
         self.setMouseTracking(True)
         self.setMinimumSize(120, 120)
         self.camera = self.ren.GetActiveCamera()
@@ -81,8 +82,8 @@ class View3D(QVTKRenderWindowInteractor):
         self.ren.AddViewProp(actor)
         return actor
 
-    def mesh(self, name, V, F, color="mesh", rgb=None, opacity=1.0, uv=None, image=None, smooth=False, light=True):
-        """rgb: (n, 3) uint8, per node or per face. uv and image show a repeating texture."""
+    def mesh(self, name, V, F, color="mesh", rgb=None, opacity=1.0, uv=None, image=None, smooth=False, light=True, over=False):
+        """over: lies on another mesh, and shows in front of it. rgb: (n, 3) uint8, per node or per face. uv and image show a repeating texture."""
         d = _poly(V)
         d.SetPolys(_cells(F))
         if rgb is not None:
@@ -103,6 +104,9 @@ class View3D(QVTKRenderWindowInteractor):
             t.MipmapOn()
             act.SetTexture(t)
         m.SetInputData(d)
+        if over:
+            m.SetResolveCoincidentTopologyToPolygonOffset()
+            m.SetRelativeCoincidentTopologyPolygonOffsetParameters(-1, -2)
         act.SetMapper(m)
         p = act.GetProperty()
         p.SetColor(*theme.rgb(color))
@@ -300,12 +304,17 @@ class View3D(QVTKRenderWindowInteractor):
         if not self._drag:
             return
         self._last = p
-        b = e.buttons()
-        if b & Qt.MouseButton.MiddleButton or (b & Qt.MouseButton.LeftButton and e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+        b, left = e.buttons(), bool(e.buttons() & Qt.MouseButton.LeftButton)
+        shift = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        if self.can_lasso and left:
+            self._loop = (self._loop or [(self._press.x(), self._press.y())]) + [(p.x(), p.y())]
+            self._show_loop()
+            return
+        if b & Qt.MouseButton.MiddleButton or shift:
             m = self.plane_move(QPointF(0, 0), QPointF(dx, dy), self.focus())
             self.camera.SetPosition(*(self.eye() - m))
             self.camera.SetFocalPoint(*(self.focus() - m))
-        elif b & Qt.MouseButton.LeftButton and not self.lock_turn:
+        elif b & Qt.MouseButton.RightButton or left:
             d = self.eye() - self.focus()
             r = np.linalg.norm(d)
             az = np.arctan2(d[1], d[0]) - np.radians(dx * .35)
@@ -313,19 +322,41 @@ class View3D(QVTKRenderWindowInteractor):
             d = r * np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
             self.camera.SetPosition(*(self.focus() + d))
             self.camera.SetViewUp(0, 0, 1)
-        elif b & Qt.MouseButton.RightButton:
-            self._zoom(1.01 ** dy)
         self.redraw()
         self.moved.emit()
 
     def mouseReleaseEvent(self, e):
         if self._taken:
             self._ask("release", e)
-        elif self._press is not None and not self._drag and e.button() == Qt.MouseButton.LeftButton:
+        elif self._loop is not None and e.button() == Qt.MouseButton.LeftButton:
+            loop, self._loop = np.array(self._loop, float), None
+            self._show_loop()
+            if len(loop) > 2:
+                self.lassoed.emit(loop, e.modifiers())
+        elif self._press is not None and not self._drag and e.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
             self.clicked.emit(e.position(), e.modifiers())
         self._press = self._last = None
         self._taken = False
 
+    def _show_loop(self):
+        """The lasso, drawn flat on the window."""
+        old = self.actors.pop("lasso", None)
+        if old is not None:
+            self.ren.RemoveViewProp(old)
+        if self._loop:
+            P = np.array(self._loop) / [max(self.width(), 1), max(self.height(), 1)]
+            i = np.arange(len(P))
+            d = _poly(np.c_[P[:, 0], 1 - P[:, 1], np.zeros(len(P))])
+            d.SetLines(_cells(np.c_[i, np.roll(i, -1)]))
+            m, c, a = vtkPolyDataMapper2D(), vtkCoordinate(), vtkActor2D()
+            c.SetCoordinateSystemToNormalizedViewport()
+            m.SetTransformCoordinate(c)
+            m.SetInputData(d)
+            a.SetMapper(m)
+            a.GetProperty().SetColor(*theme.rgb("pick"))
+            a.GetProperty().SetLineWidth(2)
+            self._put("lasso", a)
+        self.redraw()
     def mouseDoubleClickEvent(self, e):
         self.mousePressEvent(e)
 

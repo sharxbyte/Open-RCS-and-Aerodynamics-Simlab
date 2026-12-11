@@ -281,9 +281,11 @@ class Project:
                     q["fixed_db"] = s.fixed_db
                 if s.preset:
                     q["preset"], q["preset_scale"] = s.preset, s.preset_scale
-                for n in ("rough", "bond", "glue"):
+                for n in ("rough", "bond", "glue", *(() if for_hash else ("jet", "recovery"))):
                     if getattr(s, n) is not None:
                         q[n] = getattr(s, n)
+                if s.part != "Body" and not for_hash:
+                    q["part"] = s.part
                 if s.grid is not None:
                     q["grid"] = s.grid.to_dict()
                 for j, l in enumerate(s.layers):
@@ -354,7 +356,8 @@ class Project:
                             y[n] = A[y[n]]
                     ls.append(Layer(**y))
                 stacks.append(Stack(q["name"], q["base"], ls, q["tile"], q["direction"], q["fade"], q.get("method"), q.get("fixed_db"),
-                                    Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0), q.get("rough"), q.get("bond"), q.get("glue")))
+                                    Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0), q.get("rough"), q.get("bond"), q.get("glue"),
+                                    q.get("part", "Body"), q.get("jet"), q.get("recovery")))
             models.append(replace(openings.build(_load_model(d, get, stacks, A), d.get("features")), air=d.get("air")))
         res = {k: _join(v, A) for k, v in meta.get("results", {}).items()}
         mats = {m["name"]: Material.from_dict(m) for m in meta["materials"]}

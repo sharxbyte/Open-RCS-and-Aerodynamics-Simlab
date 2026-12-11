@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QPointF, QTimer
 from PySide6.QtWidgets import QLineEdit
 
 from .. import openings as O
@@ -12,11 +12,14 @@ from .widgets import Choice, Number, button, check, label, row
 
 
 class Openings:
-    """Belongs to the Model tab. sel: number of the opening being edited, or None. sketch: points clicked so far, or None."""
+    """Belongs to the Model tab. sel: number of the opening being edited, or None. sketch: points clicked so far, or None.
+
+    free: the kind of outline while the sketch is a new one for choosing faces, or None while it is an opening's outline.
+    """
 
     def __init__(self, tab):
         self.tab, self.sel, self.sketch, self.at = tab, None, None, None
-        self.kind = O.KINDS[0]
+        self.kind, self.free, self.normals = O.KINDS[0], None, []
 
     # ------------------------------------------------------------ changes
     def put(self, name, features, sel):
@@ -84,16 +87,70 @@ class Openings:
                 self.sel = int(m.opens[face]) // 16
             return False
         self.sketch.append(x)
+        self.normals.append(n)
+        if self.free in ("Circle", "Rectangle") and len(self.sketch) == 2:
+            self.finish()
+            return True
         self.draw()
         return True
 
-    def start(self):
-        self.sketch = []
-        self.tab.win.message("Click the corners of the outline on the model, in order. Then press Finish outline")
+    def drawn(self, loop):
+        """A line drawn freely over the model: its points are put down on the surface."""
+        if self.free in ("Circle", "Rectangle"):
+            self.tab.win.message("Click two points for this outline, or choose Polygon to draw it freely", "warn")
+            return
+        s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(np.vstack([loop, loop[:1]]), axis=0), axis=1))]
+        if s[-1] < 20:
+            return
+        at = np.linspace(0, s[-1], int(np.clip(s[-1] / 8, 8, 120)), endpoint=False)
+        x = np.interp(at, s, np.r_[loop[:, 0], loop[0, 0]]), np.interp(at, s, np.r_[loop[:, 1], loop[0, 1]])
+        self.sketch, self.normals = [], []
+        for p in zip(*x):
+            q = QPointF(*map(float, p))
+            f = self.tab.face_at(q)
+            if f is not None:
+                self.click(f, q)
         self.tab.later()
+
+    def start(self, free=None):
+        self.sketch, self.normals, self.free = [], [], free
+        self.tab.win.message({"Circle": "Click the middle of the circle, then a point on its rim", "Rectangle": "Click two opposite corners"}.get(
+            free, "Click the corners of the outline on the model, in order, or draw it with the left button held down. Then press Finish"))
+        self.tab.later()
+
+    def outline(self, pts):
+        """The sketch as an outline lying on the surface."""
+        P, n = np.array(pts), O.unit(np.sum(self.normals, 0))
+        if self.free == "Circle":
+            return O.new_feature("Window", P[0], n, "Circle", 2 * np.linalg.norm(P[1] - P[0]), 1)
+        f = O.new_feature("Window", P.mean(0), n)
+        q, _ = O.flat(f, P)
+        if self.free == "Rectangle":
+            (a, b), (c, d) = q.min(0), q.max(0)
+            q = np.array([[a, b], [c, b], [c, d], [a, d]])
+        return {**f, "outline": "Free curve" if self.free == "Free curve" and len(q) < 40 else "Polygon", "points": q.tolist()}
 
     def finish(self, use=True):
         pts, self.sketch = self.sketch, None
+        if self.free is not None:
+            if use and len(pts) < (2 if self.free in ("Circle", "Rectangle") else 3):
+                self.tab.win.message("An outline needs at least three points", "warn")
+            elif use:
+                got = []
+
+                def cut(x):
+                    new, on = O.imprint(x, self.outline(pts))
+                    got.append(on)
+                    return new
+                before = self.tab.m
+                self.tab.do("Sketch on the surface", cut)
+                if self.tab.m is not before:
+                    self.tab.mode, self.sel = "Face", None
+                    self.tab.faces = set(map(int, got[0]))
+                    self.tab.win.message("The sketch is chosen. Say what these faces are, extrude them, or give them layers")
+            self.free = None
+            self.tab.later()
+            return
         if use and len(pts) < 3:
             self.tab.win.message("An outline needs at least three points", "warn")
         elif use:
@@ -114,6 +171,7 @@ class Openings:
             i = np.arange(len(P))
             if len(P) > 1:
                 v.lines("o_line", P, np.c_[i, np.roll(i, -1)], "weak", 3, front=True)
+            v.redraw()
         elif self.sel is not None and self.sel < len(m.features):
             on = (m.opens >= 0) & (m.opens // 16 == self.sel)
             F = m.F[on]
@@ -129,6 +187,14 @@ class Openings:
         m = self.tab.m
         if self.sel is not None and self.sel >= len(m.features):
             self.sel = None
+        P.head("Sketch on the surface")
+        if self.sketch is not None and self.free is not None:
+            P.add(label("Click the middle, then a point on the rim." if self.free == "Circle" else "Click two opposite corners." if self.free == "Rectangle" else
+                        "Click the corners in order, or draw the outline with the left button held down.", "muted"))
+            two = self.free in ("Circle", "Rectangle")
+            P.add(row(*([] if two else [button("Finish", self.finish, primary=True)]), button("Cancel", lambda: self.finish(False))))
+            return
+        P.add(row(*(button(k, lambda k=k: self.start(k), "Draw this outline on the model. The faces inside it become a patch of their own, which is then chosen") for k in O.OUTLINES[::-1])))
         P.head("Windows, ports and intakes")
         if m.features:
             def pick(i):
@@ -141,7 +207,7 @@ class Openings:
             kind, shape = Choice(list(O.KINDS), self.kind, lambda v: setattr(self, "kind", v)), Choice(list(O.OUTLINES))
             P.add(row(kind, shape, button("Add", lambda: self.add(kind.value(), shape.value()), "Placed where you clicked. Its size and shape can be changed afterwards")))
         else:
-            P.add(label("To add one, choose Face and click the model where it should go.", "muted"))
+            P.add(label("If the model already has them, choose their faces and say what they are. To cut a new one, choose Face and click where it should go.", "muted"))
 
     def settings(self, P, f):
         mm = lambda k, lo=0.0, **q: Number(f[k], "mm", 1000, lo, 1e6, 3, fn=lambda v: self.change(**{k: v}), **q)
@@ -179,7 +245,7 @@ class Openings:
             t.editingFinished.connect(points)
             P.field("Points, mm", t)
             if self.sketch is None:
-                P.add(button("Draw on the model", self.start, "Replace the outline by clicking its corners on the surface"))
+                P.add(button("Draw on the model", lambda: self.start(), "Replace the outline by clicking its corners on the surface"))
             else:
                 P.add(row(button("Finish outline", self.finish), button("Cancel", lambda: self.finish(False))))
         P.field("Position x, y, z", row(*(Number(f["at"][i], "mm", 1000, -1e7, 1e7, 2, fn=lambda v, i=i: self.change(

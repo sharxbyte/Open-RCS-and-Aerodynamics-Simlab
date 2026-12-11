@@ -121,6 +121,16 @@ Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
 - MIRRORING: cut at the plane, keep the chosen half, reflect it, join. A CAD solid stays a solid.
 - ROUNDING, CAD: exact fillets. ROUNDING, MESH: a prism with a circular side is cut away along each edge; corners take the shape a ball leaves.
 - BEND WITHOUT STRETCHING: as-rigid-as-possible (Sorkine and Alexa 2007). Locked nodes and nodes outside the reach are fixed.
+- FEWER FACES (simplify.py): every mesh is first made into closed surfaces. Faces are paired across each edge. Where more than two meet, the pair with the body between them belongs together, by angle. Each hole gets a lid, which is taken off again unless holes are to be closed. Manifold's `simplify` then removes nodes while surfaces stay within the threshold.
+- NEARLY FLAT AREAS: groups grow from the largest faces, within an angle (5 degrees to start) and half the threshold of their average plane. Nodes move the shortest way onto all the planes they belong to, then the mesh is simplified again by half the threshold. A face that would turn over keeps its nodes.
+- AUTO: closes holes, joins overlapping parts, removes what is sealed inside (unless the model has several stacks in use) and parts under 0.2% of the size. Then it takes the largest threshold, up to 0.3% of the size, that changes area and volume by no more than 0.5% before averaging, and moves 99% of the surface by no more than 1.5 times the threshold. These limits are ours.
+- FIGURES SHOWN: 12,000 points spread over each surface, and the distance of each to the other surface. The farthest and the 99% figure are both shown, because a thin part that vanishes sets the farthest one alone.
+- CHECK, PRACTICE MODELS (December 2026): four downloaded aircraft of 0.7 to 13.8 million faces came out closed with 23,000 to 79,000 faces, volume within 0.1%, in 7 to 18 seconds each.
+- ECHO AND THRESHOLD: a surface moved by 1/16 wave shifts the phase by 45 degrees there and back. Above that the program warns.
+- HUGE FILES: above 1.5 million faces an import is simplified by 0.001% of its size or more until it is below that. The message gives the figure.
+- MERGE WITHIN: nearest groups join first, and no group grows wider than the distance. A group is put back where it would turn a face over or open a closed mesh. Before December 2026 chains of close nodes fell together into one, which turned fine meshes inside out.
+- 3MF: own reader (threemf.py), read in blocks, because one practice file holds 1.4 GB of text. Follows components, placements, the unit and parts in other files of the package. Colours, supports, beams and slices are left out. Specification: https://github.com/3MFConsortium/spec_core and https://github.com/3MFConsortium/spec_production
+- AREAS FOR CHOOSING: end at 30 degrees. Where that runs 60% or more of a mesh together, 15 and then 8 degrees are tried. Layers and edge waves always use 30.
 - EVEN MESH: split long edges, join short ones, flip to Delaunay. Sharp edges, seams and locked nodes stay.
 
 ## Bounces
@@ -170,6 +180,8 @@ Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
 - INTAKE RULE (changed December 2026): an intake may be covered or uncovered. Never refuse to calculate an uncovered one.
 - UNCOVERED INTAKE: open metal duct with an engine face at its end. Bounces are followed inside. Default depth 4 x width is an assumption, not sourced.
 - ENGINE FACE: flat plate 4 pi A^2 / lambda^2, less 15 dB. The 15 dB is from one X-band measurement (8.9 GHz) seen only as a search extract. Adjustable.
+- MARKED FACES: the kind of a face (window, intake, exhaust) is kept by its stack, so it survives every edit. A marked intake echoes like the engine face above, with no duct. A marked exhaust is bare metal until it gets layers.
+- ENGINE ASSUMED: an intake and an exhaust, cut or marked, count as an engine in the wind tunnel. The open area of a marked patch is the size of the sum of its faces' area vectors, and its direction is the direction of that sum. The range ignores thrust: objects follow their paths.
 - CHECK, UNCOVERED: a round intake of 60 cm radius is within 6 dB of the published engine figures from 2 to 10 GHz (data/aircraft/intake_echoes.csv).
 - CHECK, BOX RECESS: compared with the waveguide modes of the recess, worked out separately. Rays read up to about 3 dB high, because they leave out how waves spread at the mouth.
 - DUCT LIMITS: ray methods lose accuracy in ducts deeper than about 3 widths with changing cross-section (van der Heul 2006). The program warns beyond that.
@@ -342,7 +354,7 @@ Planned, not built. ROADMAP.md, sections 6 and 11.
 ## Decisions
 - LANGUAGE: Python 3.12, with compiled or GPU kernels for slow loops.
 - GPU: AMD RX 7900 XTX, so OpenCL. NVIDIA Warp and OptiX need CUDA on the GPU.
-- LIBRARIES in use: PySide6, VTK (directly, not PyVista), trimesh, Manifold, embreex, tifffile, imagecodecs, lxml (3MF), OCP (CAD), PyOpenCL, SciPy. Reference solvers: tmm in use; Bempp-cl and openEMS planned.
+- LIBRARIES in use: PySide6, VTK (directly, not PyVista), trimesh, Manifold, embreex, tifffile, imagecodecs, OCP (CAD), PyOpenCL, SciPy. Reference solvers: tmm in use; Bempp-cl and openEMS planned.
 - LICENSE: GPL-3.0.
 - OPEN RCS: write our own; use it only to compare simple shapes. No license file as of December 2026, so no code reuse.
 - OPEN RCS DEFECT: reflCoeffMultiLayers (free-standing) takes phase from the real part of eps and mu, so absorption inside layers is missing. Found by reading the code at commit b41dad3; not tested by running it.

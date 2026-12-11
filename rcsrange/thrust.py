@@ -38,15 +38,20 @@ def jet_of(f):
     return {**JET, **f.get("jet", {})}
 
 
+def every(m):
+    """All intakes and outlets: the ones cut into the model, then the faces marked as such."""
+    return [f for f in m.features if f["kind"] != "Window"] + openings.marked(m)
+
+
 def intakes(m, air, mach):
     """One row per intake: name, open area, share of pressure kept, and the most air it can pass in kg/s."""
     p, t = total(air, mach)
     out = []
-    for f in m.features:
+    for f in every(m):
         if f["kind"] == "Intake":
             n = 2 if m.mirror and f["both"] else 1
             keep = f.get("recovery", RECOVERY) * shock_recovery(mach)
-            a = n * openings.open_area(f)
+            a = n * openings.flow_area(f)
             out.append(dict(name=f["name"], area=a, keep=keep, flow=a * float(flow_per_area(p * keep, t))))
     return out
 
@@ -84,7 +89,7 @@ def ports(m, air, mach):
     """One row per outlet with its thrust at full flow, before any limit from the intakes. Forces are in body axes."""
     v0 = mach * air.a
     out = []
-    for i, f in enumerate(m.features):
+    for i, f in enumerate(every(m)):
         if f["kind"] != "Thrust port":
             continue
         j = jet_of(f)
@@ -92,7 +97,7 @@ def ports(m, air, mach):
         ratio = (1 - s) * j["ratio"] + s * j["cold_ratio"]       # streams mixed before the outlet, weighed by mass
         tt = (1 - s) * j["temp"] + s * j["cold_temp"]
         g = (1 - s) * HOT + s * GAMMA if tt > 500 else GAMMA
-        a = openings.open_area(f)
+        a = openings.flow_area(f)
         flow, speed, p, me = nozzle(a, air.p, ratio * air.p, tt, g)
         push = flow * speed + (p - air.p) * a
         gain, drawn = ejector(j["ejector"])
@@ -120,7 +125,7 @@ def balance(m, height=0.0, mach=0.0, warmer=0.0):
     need, have = sum(r["flow"] for r in rows), sum(r["flow"] for r in ins)
     share = 1.0
     if not rows:
-        limit = "There is no thrust port. Add one in the Model tab"
+        limit = "There is no exhaust. Mark its faces, or add a thrust port, in the Model tab"
     elif not ins:
         limit, have = "There is no intake, so the outlets are taken as fully supplied", np.inf
     elif have < need:

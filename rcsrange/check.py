@@ -16,7 +16,7 @@ def run(online=False):
     bad = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         os.environ["RCSRANGE_USER"] = d
-        for f in (_tables, _models, _solids, _scatter, _card, _studies, _openings, _heat_map, _wind, _hot, _defences, _maps, _report, _window) + ((_online,) if online else ()):
+        for f in (_tables, _models, _meshes, _solids, _scatter, _card, _studies, _openings, _heat_map, _wind, _hot, _defences, _maps, _report, _window) + ((_online,) if online else ()):
             try:
                 print(f"ok    {f.__name__[1:]}: {f(Path(d))}", flush=True)
             except Exception:
@@ -35,6 +35,32 @@ def _tables(d):
     return f"{n} materials and {m} sensor types from {data_dir()}"
 
 
+def _write_3mf(m, path):
+    import zipfile
+    v = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in m.V.tolist())
+    t = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in m.F.tolist())
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("3D/3dmodel.model", f'<model unit="meter"><resources><object id="1"><mesh><vertices>{v}</vertices><triangles>{t}</triangles></mesh></object>'
+                                       '</resources><build><item objectid="1"/></build></model>')
+
+
+def _meshes(d):
+    import trimesh
+
+    from . import openings, simplify
+    from .model import Model, merge_close, new_shape
+    t = trimesh.creation.icosphere(5, 1.0)
+    m = Model(1, "Ball", t.vertices, t.faces[20:])
+    r = simplify.auto(m)
+    assert r.closed and r.after < r.before / 3 and abs(r.volume) < .01
+    assert len(simplify.simplify(m, .01).model.F) < r.before / 3 and len(merge_close(m, .05).F) < len(m.F)
+    x, on = openings.imprint(r.model, openings.new_feature("Window", [0, 0, 1.0], [0, 0, 1], "Circle", .4, .4))
+    assert [f["kind"] for f in openings.marked(openings.mark(x, on, "Intake"))] == ["Intake"]
+    b = openings.turned(new_shape(1, "Box"), np.array([[0.0, 1, 0], [-1, 0, 0], [0, 0, 1]]))
+    assert b.cad is not None
+    return f"{r.before:,} faces made {r.after:,} and watertight, and a sketch marked as an intake"
+
+
 def _models(d):
     from .model import IMPORT_TYPES, import_model, join_parts, morph, new_shape, round_edges
     box = new_shape(1, "Box")
@@ -42,7 +68,7 @@ def _models(d):
     for e in IMPORT_TYPES:
         f = d / ("box" + e)
         try:
-            box.mesh().export(f)
+            _write_3mf(box, f) if e == ".3mf" else box.mesh().export(f)
         except ValueError:                       # a type that can be read but not written
             continue
         m, _ = import_model(2, f, "m")

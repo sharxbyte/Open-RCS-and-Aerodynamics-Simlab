@@ -24,9 +24,11 @@ This program estimates how strongly a shape echoes radar or sonar, how layers on
 
 | To do this | Use |
 |---|---|
-| Turn the view | Drag with the left button |
-| Move the view | Drag with the middle button, or Shift and drag |
-| Zoom | Mouse wheel |
+| Turn the view | Drag with the right button |
+| Move the view | Drag with the middle button |
+| Zoom | Mouse wheel: up comes closer, down goes further away |
+| Select | Click with the right or the left button |
+| Select several things in the Model tab | Drag a loop around them with the left button. In the other tabs, a left drag turns the view |
 | Zoom to the selected thing | F |
 | Switch tabs | Ctrl+1 to Ctrl+4 |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
@@ -80,10 +82,46 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 **Shape**
 
 - **Import…** reads STEP, IGES, BREP, STL, OBJ, PLY, 3MF, glTF and OFF files. **Basic shape…** makes a simple one.
-- Choose **Node**, **Edge**, **Face** or **Area**, then click on the model. Ctrl+click adds to the selection.
+- Files larger than 5 MB are read in the background. One with more than 1.5 million faces is made lighter on the way in, and a message says by how much.
+- Set the **Front and size** after an import. The arrow in the view shows the front. Press the name of the side that should be the front, or choose some faces and press **The chosen faces point forward**. Then type the real length, width or height, and the whole model scales to it.
+- **Symmetrical: edit both sides together** repeats each edit on the other side of the mirror plane. The view names the two sides. It is on for basic shapes. An imported model that is nearly symmetrical brings up a question with the choice of half to keep.
+
+**Choosing parts of the model**
+
+- Choose **Node**, **Edge**, **Face** or **Area**, then click on the model. What is chosen turns pink, and a light mark shows what a click would take.
+- Ctrl+click adds or removes one. Shift+click takes the whole smooth area around it.
+- Drag a loop with the left button to choose everything in it that you can see. Hold Ctrl or Shift to add to what is chosen. Turn on **Lasso through** to take what is hidden behind as well.
+- **Area up to** is the angle between faces at which an area ends. Make it smaller if areas come out too large.
+
+**Fewer faces**
+
+Downloaded models often have far more faces than they need, which makes every calculation slow.
+
+- **Auto** finds the lightest mesh that keeps the area and volume within about 1%. It also closes holes, joins parts that overlap and removes loose bits, so that the mesh is watertight.
+- **Simplify by threshold…** lets you set how far the surface may move. Facets that nearly match become one plane, and curved surfaces keep as many as they need. The view and the figures follow the slider.
+- Choose some faces first to change only those. The button is then called **Merge similar facets…**.
+- Both show a preview. Nothing changes until you press **Use this**.
+- The figures say how far the surface moved. For radar, changes of more than 1/16 of a wave can alter the echo, and the program says when that is so.
+
+**Sketch on the surface**
+
+1. Choose **Circle**, **Rectangle**, **Polygon** or **Free curve**.
+2. Click its points on the model. A polygon or a curve can also be drawn with the left button held down.
+3. Press **Finish**. The faces inside become a patch of their own, which is then chosen. Extrude it, give it layers, or say what it is.
+
+**What the faces are**
+
+Choose faces, then set **These faces are** to **Body**, **Window**, **Intake** or **Exhaust**.
+
+- A window starts as 5 mm of window glass. Change it in the Layers tab.
+- An intake echoes like an engine face, 15 dB less than flat metal. That figure is an assumption, and you can change it in the Layers tab.
+- A model with an intake and an exhaust is taken to have an engine, so there is no need to model a motor. Thrust matters in the Wind Tunnel tab only. On the Test Range an object always follows its path.
+
+**Changing the shape**
+
 - Basic shapes and imported CAD files are solids: they show and select their real faces, edges and corners. STL, OBJ and other mesh files show their triangles.
 - The program asks before an edit that would turn a solid into a mesh.
-- **Symmetrical: edit both sides together** repeats each edit on the other side of the mirror plane. It is on for basic shapes. An imported model that is nearly symmetrical brings up a question with the choice of half to keep.
+- **Merge within** joins nodes in groups no wider than the distance you type. The surface stays whole and the right way out.
 - **Join with** fuses another model into this one, and its inside is gone. **Put inside** keeps the other model as a separate part with its own layers, where it stands.
 - Drag a selected node to bend the surface. **Reach** sets how much around it follows. One option bends without stretching, and locked nodes never move.
 - To round one edge, choose **Edge**, click it, type a radius and press **Round edge**.
@@ -91,6 +129,8 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 - **Show the RCS while dragging** gives a rough figure during the drag and a full one when you let go.
 
 **Windows, thrust ports and intakes**
+
+Use these to cut an opening that the model does not have. If it is already part of the shape, mark its faces instead.
 
 - Choose a place on the surface, then an outline: rectangle, circle, polygon or free curve. Type its size.
 - A **window** gets its own layers. A **thrust port** can be set into the body and tilted. An **intake** can be open or covered by a grid.
@@ -109,11 +149,10 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 
 **Cardboard drones and other see-through shells**
 
-Cardboard does not absorb radar. It lets nearly all of it through, and the echo comes from the motor, battery, wiring and payload inside.
+Cardboard does not absorb radar. It lets nearly all of it through, so most of the echo of such a drone comes from metal parts inside.
 
 1. Make the body. When adding a stack, start from **Cardboard shell, see-through**, and put it on the surface. For another material, set **Body behind it** to **Nothing: thin sheet**.
-2. Make the motor, battery and other parts as models of their own, and place them where they belong in the body.
-3. Select the body and use **Put inside** for each part.
+2. The shell alone then gives the echo of the cardboard. Parts inside are optional. To include one, make it as a model of its own, place it where it belongs, select the body and use **Put inside**.
 
 **Fast flight**, under the layers, says at what speeds a stack lasts.
 
@@ -148,7 +187,7 @@ Choose **Whole model** or **Wing section** at the top, set the air on the left, 
 | Gliding | Best glide, least sink and stall speed |
 | Hover and vertical take-off | Whether the ports lift the weight and balance it, the effect of the ground, and the change to flight on the wings |
 
-- Add thrust ports and intakes in the Model tab. Their pressure, temperature and jet direction are set here. A message says whether the intakes or the outlets limit the flow.
+- Mark an intake and an exhaust in the Model tab, or cut them. Their pressure, temperature and jet direction are set here. A message says whether the intakes or the outlets limit the flow.
 - Add control surfaces along the trailing edge. Those marked **Used to hold the nose** are moved to balance the model.
 - Above Mach 0.7, first run the detailed method with **Curves against angle of attack** on.
 - **Mark paths it cannot fly on the Test Range** checks level flight, climb and speed up to Mach 0.7.

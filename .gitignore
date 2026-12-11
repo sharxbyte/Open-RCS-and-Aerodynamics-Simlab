@@ -16,6 +16,9 @@ venv/
 .coverage
 htmlcov/
 
+# Downloaded models of other people
+3d models to practice on/
+
 # Secrets
 .env
 
