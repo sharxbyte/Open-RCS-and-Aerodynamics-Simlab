@@ -108,14 +108,14 @@ def test_the_echo_is_that_of_the_same_shape_turned():
 def test_settings_are_saved_and_openings_stay_open(tmp_path):
     from rcsrange import openings as O
     from rcsrange.project import Project
-    m = flapped(angle=12.0, ny=20)
+    m = flapped(angle=20.0, ny=20)
     m = O.set_openings(m, [O.new_feature("Window", [-.3, 0, .06], [0, 0, 1], "Circle", .1, .1)])
     p = Project()
     p.models.append(m)
     p.save(tmp_path / "a.rcs")
     q = Project.load(tmp_path / "a.rcs").models[0]
     x = S.moved(q)
-    assert q.marks[0]["angle"] == 12 and len(x.features) == 1 and (x.opens >= 0).any() and x.V[:, 2].min() < m.V[:, 2].min() - .02
+    assert q.marks[0]["angle"] == 20 and len(x.features) == 1 and (x.opens >= 0).any() and x.V[:, 2].min() < m.V[:, 2].min() - .02
 
 
 def test_the_wind_tunnel_uses_them_in_both_methods():

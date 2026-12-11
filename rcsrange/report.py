@@ -279,7 +279,18 @@ def to_html(r, path):
                    + (f", 95% after {x['settle']:.3g} s" if "settle" in x else "") + "</td>"
                    + "".join(f"<td>{('%+.3g W/m²' % x['infrared'][k]) if 'infrared' in x else ('Emissivity missing' if 'rise' in x else '')}</td>" for k in BANDS) + "</tr>"
                    for x in r["heat"])
-    fast = "".join(f"<tr><td>{e(x['stack'])}</td><td>{x['height']:.0f} m</td><td>{e('. '.join([x['verdict'], *x['failures'], *(f"With {g['glue']}: {g['verdict'][0].lower() + g['verdict'][1:]}" for g in x.get('glues') or [])]))}</td><td>{e(x['missing'])}</td></tr>" for x in r.get("fast") or [])
+    fast_rows = []
+    for x in r.get("fast") or []:
+        details = [x["verdict"], *x["failures"]]
+        details.extend(
+            f"With {g['glue']}: {g['verdict'][0].lower() + g['verdict'][1:]}"
+            for g in x.get("glues") or []
+        )
+        fast_rows.append(
+            f"<tr><td>{e(x['stack'])}</td><td>{x['height']:.0f} m</td>"
+            f"<td>{e('. '.join(details))}</td><td>{e(x['missing'])}</td></tr>"
+        )
+    fast = "".join(fast_rows)
     less = 100 * (1 - r["mean"] / r["bare_mean"]) if r["bare_mean"] else 0
     area = "" if r["sonar"] else f"<br>{r['mean']:.3g} m²"
     doc = f"""<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Mitigation report: {e(r['model'])}</title>
