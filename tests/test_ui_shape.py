@@ -5,9 +5,10 @@ import trimesh
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSlider
+from PySide6.QtWidgets import QApplication, QCheckBox, QInputDialog, QLabel, QMenu, QPushButton, QSlider
 
-from rcsrange.model import Model, new_shape
+from rcsrange import parts as G
+from rcsrange.model import Model, face_geometry, find_symmetry, new_shape, replace
 from rcsrange.project import Project
 from rcsrange.ui.widgets import Choice
 from tests.test_ui import app, pixel, spin, wait, win  # noqa: F401
@@ -89,13 +90,36 @@ def test_mouse_buttons(ball):
     assert np.isclose(v.distance(), far)
 
 
-def test_right_and_left_click_choose(ball):
-    v, c = ball.view, middle(ball)
-    for b in (R, L):
-        ball.select_none()
-        QTest.mouseClick(v, b, pos=c)
-        spin(.05)
-        assert len(ball.nodes) == 1 and "n_sel" in v.actors and "n_ring" in v.actors
+def quiet_menu(monkeypatch):
+    """Menus are built but not shown, because an open menu takes the mouse."""
+    shown = []
+    monkeypatch.setattr(QMenu, "popup", lambda self, *a: shown.append(self))
+    return shown
+
+
+def items(menu):
+    return {a.text().split("\t")[0]: a for a in menu.actions() if a.text()}
+
+
+def test_left_click_chooses_and_right_click_asks(ball, monkeypatch):
+    v, c, shown = ball.view, middle(ball), quiet_menu(monkeypatch)
+    assert ball.mode == "Face"
+    QTest.mouseClick(v, R, pos=c)
+    spin(.05)
+    assert not ball.faces and len(shown) == 1 and "Delete faces" not in items(shown[0]) and "Choose everything" in items(shown[0])
+    QTest.mouseClick(v, L, pos=c)
+    spin(.05)
+    f = set(ball.faces)
+    QTest.mouseClick(v, R, pos=c + QPoint(40, 0))
+    spin(.05)
+    assert len(f) == 1 and ball.faces == f and {"Delete faces", "Group", "These faces are"} <= set(items(shown[1]))
+    items(items(shown[1])["These faces are"].menu())["Control surface"].trigger()
+    spin(.1)
+    assert G.part_of(ball.m)[sorted(f)].tolist() == ["Control surface"] and ball.faces == f
+    ball.set_mode("Node")
+    QTest.mouseClick(v, L, pos=c)
+    spin(.05)
+    assert len(ball.nodes) == 1 and "n_sel" in v.actors and "n_ring" in v.actors
     i = next(iter(ball.nodes))
     assert (ball.m.V[i] @ (v.eye() - v.focus())) > 0                       # on the near side
 
@@ -105,17 +129,17 @@ def test_ctrl_adds_and_shift_takes_the_area(box):
     v = box.view
     top = [i for i, f in enumerate(box.m.F) if (box.m.V[f][:, 2] > .09).all()]
     at = [pixel(v, box.m.V[box.m.F[i]].mean(0)) for i in top]
-    QTest.mouseClick(v, R, pos=at[0])
+    QTest.mouseClick(v, L, pos=at[0])
     spin(.05)
     assert box.faces == {top[0]}
-    QTest.mouseClick(v, R, CTRL, at[1])
+    QTest.mouseClick(v, L, CTRL, at[1])
     spin(.05)
     assert box.faces == set(top) and "x_sel" in v.actors and "x_edge" in v.actors
-    QTest.mouseClick(v, R, CTRL, at[1])
+    QTest.mouseClick(v, L, CTRL, at[1])
     spin(.05)
     assert box.faces == {top[0]}
     box.select_none()
-    QTest.mouseClick(v, R, SHIFT, at[0])
+    QTest.mouseClick(v, L, SHIFT, at[0])
     spin(.05)
     assert box.faces == set(top)
 
@@ -123,14 +147,15 @@ def test_ctrl_adds_and_shift_takes_the_area(box):
 def test_lasso_takes_what_can_be_seen(ball):
     v, c = ball.view, middle(ball)
     out = v.eye() - v.focus()
-    ball.set_mode("Face")
+    ball.set_outline("Lasso")
     e = v.eye()
     pull(v, L, ring(c))
-    assert np.allclose(v.eye(), e) and "lasso" not in v.actors             # the view held still
+    assert np.allclose(v.eye(), e) and "box_line" in v.actors             # the view held still
     near = set(ball.faces)
     C = ball.m.V[ball.m.F].mean(1)
     assert len(near) > 50 and (C[sorted(near)] @ out > 0).all()
     ball.flip_behind()
+    ball.sel.confirm()
     pull(v, L, ring(c))
     assert near < ball.faces and (C[sorted(ball.faces - near)] @ out < 0).any()
     ball.flip_behind()
@@ -143,12 +168,108 @@ def test_lasso_takes_what_can_be_seen(ball):
 
 def test_lasso_chooses_edges(box):
     box.set_mode("Edge")
+    box.set_outline("Lasso")
     c = middle(box)
     pull(box.view, L, ring(c, min(c.x(), c.y()) - 5))
     assert len(box.edges) == 9                                             # nine of a box's twelve edges face the eye
     box.flip_behind()
+    box.sel.confirm()
     pull(box.view, L, ring(c, min(c.x(), c.y()) - 5))
     assert len(box.edges) == 12
+
+
+def test_the_box_can_be_changed_until_enter(ball):
+    v, c = ball.view, middle(ball)
+    C = ball.m.V[ball.m.F].mean(1)
+
+    def inside(a, b):
+        xy, _ = v.project(C)
+        return set(np.nonzero((xy > [a.x(), a.y()]).all(1) & (xy < [b.x(), b.y()]).all(1) & (C @ (v.eye() - v.focus()) > 0))[0])
+    QTest.mouseClick(v, L, pos=c + QPoint(90, 90))
+    spin(.05)
+    before = set(ball.faces)
+    a, b = c - QPoint(60, 40), c + QPoint(60, 40)
+    pull(v, L, [a, c, b])
+    first = set(ball.faces)
+    assert first and first == inside(a, b) and "box_grip" in v.actors and ball.confirm_b.isVisible()
+    pull(v, L, [b, b + QPoint(10, 10), b + QPoint(40, 20)])                # a corner handle
+    assert ball.faces == inside(a, b + QPoint(40, 20)) > first
+    d = QPoint(-30, 10)
+    pull(v, L, [c, c + QPoint(-10, 0), c + d])                             # the inside moves it
+    assert ball.faces == inside(a + d, b + QPoint(40, 20) + d)
+    v.set_camera([*(v.focus() + [0, 0, v.distance()] + np.array([1e-3, 0, 0])), *v.focus()])
+    spin(.3)
+    assert ball.faces == inside(a + d, b + QPoint(40, 20) + d)             # seen from above: what lies in it now
+    ball.escape()
+    assert ball.faces == before and "box_line" not in v.actors             # back to what was chosen before it
+    pull(v, L, [a, c, b])
+    got = set(ball.faces)
+    QTest.keyClick(v, Qt.Key.Key_Return)
+    spin(.1)
+    assert ball.faces == got and v.box is None and not ball.confirm_b.isVisible()
+    ball.set_outline("Oval")
+    pull(v, L, [a, c, b])
+    xy, _ = v.project(C[sorted(ball.faces)])
+    assert 0 < len(ball.faces) < len(got) and ((((xy - [c.x(), c.y()]) / [60, 40]) ** 2).sum(1) < 1.01).all()
+
+
+def test_groups_types_and_merging_in_the_panel(ball, monkeypatch):
+    v, c = ball.view, middle(ball)
+    for k in (-70, 70):
+        pull(v, L, [c + QPoint(k - 25, -25), c + QPoint(k, 0), c + QPoint(k + 25, 25)])
+        press(ball, "Group")
+    one, two = (np.nonzero(G.members(ball.m, g))[0] for g in (0, 1))
+    ball.sel.choose_faces(np.r_[one, two])
+    spin(.1)
+    press(ball, "Group")
+    assert [g["parent"] for g in ball.m.groups] == [2, 2, -1]
+    ball.sel.mark("Control surface")
+    spin(.1)
+    tree = ball.sel.tree
+    tree.clearSelection()
+    tree.topLevelItem(0).child(0).setSelected(True)
+    tree.chosen.emit()
+    spin(.1)
+    assert ball.faces == set(one)
+    press(ball, "Make it body")
+    assert set(G.part_of(ball.m)[one]) == {"Body"} and set(G.part_of(ball.m)[two]) == {"Control surface"}
+    assert "purple" in v.corner["bl"].GetInput()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Left", True))
+    press(ball, "Rename…")
+    assert ball.m.groups[0]["name"] == "Left"
+    press(ball, "Merge into one flat face")
+    n = face_geometry(ball.m.V, ball.m.F[sorted(ball.faces)])[1]
+    assert ball.faces and np.ptp(n, axis=0).max() < 1e-9 and ball.m.mesh().is_watertight and set(np.nonzero(G.members(ball.m, 0))[0]) == ball.faces
+
+
+def test_symmetry_is_found_shown_and_kept(box):
+    press_check = next(x for x in box.shape_panel.findChildren(QCheckBox) if x.text().startswith("Symmetrical"))
+    press_check.click()
+    spin(.2)
+    m = box.m
+    assert np.allclose(np.abs(m.mirror), (0, 1, 0, 0), atol=1e-9) and m.mesh().is_watertight and np.isclose(m.mesh().volume, .024)
+    side = np.nonzero(face_geometry(m.V, m.F)[1][:, 1] > .9)[0]
+    box.sel.choose_faces(side)
+    spin(.1)
+    assert "x_twin" in box.view.actors
+    box.sel.mark("Window")
+    assert (G.part_of(box.m) == "Window").sum() == 2 * len(side)
+    box.sel.extrude(.05)
+    assert np.allclose(np.ptp(box.m.V, axis=0), (.4, .4, .2)) and find_symmetry(box.m)[1] < 1e-9
+    v = box.m.mesh().volume
+    press(box, "Copy left half")
+    assert np.isclose(box.m.mesh().volume, v) and "stayed the same" in box.win.msg.text()
+
+
+def test_layers_on_the_body_leave_the_windows(box):
+    n = face_geometry(box.m.V, box.m.F)[1]
+    top, side = np.nonzero(n[:, 2] > .9)[0], np.nonzero(n[:, 1] > .9)[0]
+    box.do("Mark", lambda m: G.mark(G.mark(m, top, "Window"), side, "Control surface"))
+    box.do("Stack", lambda m: replace(m, stacks=[*m.stacks, replace(m.stacks[0], name="Coat")]))
+    i = len(box.m.stacks) - 1
+    box.put_on(G.body_faces(box.m), i)
+    spin(.1)
+    assert (box.m.face_stack[side] == i).all() and (G.part_of(box.m)[top] == "Window").all() and (box.m.face_stack == i).sum() == len(box.m.F) - len(top)
 
 
 def test_choosing_does_not_build_the_surface_again(ball):
@@ -229,7 +350,6 @@ def test_front_and_size(win, box):                                         # noq
 
 
 def test_mirror_plane_names_its_sides(box):
-    from rcsrange.model import replace
     for n, names in (((0.0, 1.0, 0.0, 0.0), ("Left", "Right")), ((1.0, 0.0, 0.0, 0.0), ("Front half", "Back half"))):
         box.do("Symmetry", lambda x: replace(x, mirror=n))
         a = [box.view.actors[f"l_side{i}_t"] for i in (0, 1)]
@@ -266,10 +386,8 @@ def test_draw_freely_on_the_surface(ball):
 
 
 def test_marked_engine_in_the_wind_tunnel(win, box):                       # noqa: F811
-    from rcsrange import openings as O
-    from rcsrange.model import face_geometry
     _, n, _ = face_geometry(box.m.V, box.m.F)
-    box.do("Mark", lambda x: O.mark(O.mark(x, np.nonzero(n[:, 0] > .9)[0], "Intake"), np.nonzero(n[:, 0] < -.9)[0], "Exhaust"))
+    box.do("Mark", lambda x: G.mark(G.mark(x, np.nonzero(n[:, 0] > .9)[0], "Intake"), np.nonzero(n[:, 0] < -.9)[0], "Exhaust"))
     win.show_tab(2)
     w = win.wind_tab
     w.opt["flight"] = "powered"
@@ -277,8 +395,8 @@ def test_marked_engine_in_the_wind_tunnel(win, box):                       # noq
     spin(.2)
     texts = " ".join(x.text() for x in w.panel.findChildren(QLabel))
     assert "taken to have an engine" in texts
-    w.feature((2,), "ratio")(3.5)
-    w.feature((1,), "recovery", False)(.9)
+    w.feature(("stack", 2), "ratio")(3.5)
+    w.feature(("stack", 1), "recovery", False)(.9)
     spin(.2)
     m = win.p.models[0]
     assert m.stacks[2].jet["ratio"] == 3.5 and m.stacks[1].recovery == .9
@@ -290,6 +408,7 @@ def test_hover_shows_what_a_click_would_take(ball):
     def hover(p):
         none = Qt.MouseButton.NoButton
         QApplication.sendEvent(v, QMouseEvent(QEvent.Type.MouseMove, QPointF(p), QPointF(p), none, none, Qt.KeyboardModifier.NoModifier))
+    ball.set_mode("Node")
     hover(c)
     assert "h_node" in v.actors
     ball.set_mode("Face")

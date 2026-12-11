@@ -6,6 +6,7 @@ import pytest
 import trimesh
 
 from rcsrange import openings as O
+from rcsrange import parts as G
 from rcsrange import simplify as S
 from rcsrange import threemf, thrust
 from rcsrange.model import (FRONTS, Model, Surface, _whole, face_geometry, facing, import_model, merge_close, new_shape, patches, scaled)
@@ -298,8 +299,8 @@ def test_a_sketch_on_a_solid_and_beside_an_opening():
 def marked_box():
     m = new_shape(1, "Box").edited()
     _, n, _ = face_geometry(m.V, m.F)
-    m = O.mark(m, np.nonzero(n[:, 0] > .9)[0], "Intake")
-    return O.mark(m, np.nonzero(n[:, 0] < -.9)[0], "Exhaust"), n
+    m = G.mark(m, np.nonzero(n[:, 0] > .9)[0], "Intake")
+    return G.mark(m, np.nonzero(n[:, 0] < -.9)[0], "Exhaust"), n
 
 
 def test_marked_faces_are_an_engine():
@@ -309,7 +310,7 @@ def test_marked_faces_are_an_engine():
     assert (a["kind"], b["kind"]) == ("Intake", "Thrust port") and np.isclose(a["area"], s[1] * s[2]) and np.allclose(b["n"], [-1, 0, 0])
     j = thrust.balance(m)
     assert j["force"][0] > 0 and abs(j["force"][1]) < 1e-6 and len(j["rows"]) == 1 and len(j["intakes"]) == 1
-    x = O.mark(m, np.nonzero(n[:, 0] < -.9)[0], "Body")
+    x = G.mark(m, np.nonzero(n[:, 0] < -.9)[0], "Body")
     assert "no exhaust" in thrust.balance(x)["limit"] and [s.part for s in x.stacks] == ["Body", "Intake"]
     assert x.face_stack.max() == 1 and any("15 dB" in t for t in O.notes(x))
 
@@ -332,10 +333,10 @@ def test_marking_keeps_openings():
     b = new_shape(1, "Box")
     w = O.build(b, [O.new_feature("Window", [0, 0, b.V[:, 2].max()], [0, 0, 1], "Circle", .05, .05)])
     _, n, _ = face_geometry(w.V, w.F)
-    x = O.mark(w, np.nonzero(n[:, 0] > .9)[0], "Intake")
+    x = G.mark(w, np.nonzero(n[:, 0] > .9)[0], "Intake")
     assert x.features[0]["stacks"]["window"] == 1 and x.stacks[2].part == "Intake"
     with pytest.raises(ValueError, match="opening"):
-        O.mark(w, np.nonzero(w.opens >= 0)[0], "Intake")
+        G.mark(w, np.nonzero(w.opens >= 0)[0], "Intake")
 
 
 def test_areas_stay_useful_on_rounded_shapes():

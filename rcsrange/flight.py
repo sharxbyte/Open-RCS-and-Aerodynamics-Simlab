@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import section, thrust
+from . import section, surfaces, thrust
 from . import wind as W
 
 G0 = W.G0
@@ -21,7 +21,9 @@ SETTINGS = dict(mass=0.0, cg=None, controls=[], height=0.0, warmer=0.0, skin=Non
 def settings(m):
     """The flight settings of a model, with the middle of the body as centre of gravity until one is typed."""
     s = {**SETTINGS, **(m.air or {})}
-    s["controls"] = [k if isinstance(k, W.Control) else W.Control(**k) for k in s["controls"]]
+    s["controls"] = [k if isinstance(k, W.Control) else W.Control(**k) for k in s["controls"]] + [
+        W.Control(name=k["name"], angle=k["angle"], opposite=k["opposite"], limit=k["limit"], trim=k["trim"] and not k["opposite"], pieces=tuple(ps))
+        for _, k, ps in surfaces.marked(m) if ps]
     return s
 
 

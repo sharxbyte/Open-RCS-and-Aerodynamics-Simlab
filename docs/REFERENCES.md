@@ -197,7 +197,7 @@ Found by search in December 2026. Titles checked in NASA's registry. Only the pa
 - Sizes of Alberich sonar tiles. Yang et al. 2024 has them and is open, but https://doi.org/10.24425/aoa.2024.148777 checks for a browser. Ivansson 2006 is paywalled. One review gives early German tiles with holes of 2-5 mm, seen only as a search extract.
 - Official radar echoes of stealth aircraft.
 - Depth and airflow loss of the F-117 intake grid. One secondary source gives opening and spacing: https://baike.baidu.com/en/item/F-117A%20Attack%20Aircraft/1436737. Press: https://www.airandspaceforces.com/article/the-f-117-and-the-future-of-stealth
-- Resistance per square of gold or indium tin oxide canopy films. Patents name the films only. Films on plastic in display papers run from 208 to over 500 ohms per square.
+- Resistance per square of gold or indium tin oxide canopy films. Patents name the films only. Laboratory gold films on glass were found and entered (data/materials/films.csv). A paper on sputtered gold from 5 to 90 nm, Siegel et al. 2011 (https://doi.org/10.1186/1556-276X-6-96), gives resistance against sputtering time in its Figure 3 only. Films on plastic in display papers run from 208 to over 500 ohms per square.
 - Microwave permittivity of double-wall corrugated board, and of any cardboard near 10 GHz.
 - Loss of aramid honeycomb, plain or carbon-coated.
 - Approach speeds of the B-21, J-20 and Su-57, and an official one for the F-117.

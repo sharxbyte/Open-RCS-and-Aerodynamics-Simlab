@@ -28,18 +28,14 @@ Only controls and views that do not exist yet. Each belongs to an unfinished fea
 | Place | To add |
 |---|---|
 | Layers, Details | Moisture and grain direction |
-| Layers, Details | Resistance per square for a thin metal film |
 | Layers, Details | Share of powder in an absorber, within the measured range |
 | Shape, covered intake | Coating on the grid bars |
-| Shape | Control surface, beside Window, Thrust port and Intake: sketch, hinge edge and largest angle. This becomes its only home |
 | Shape, thrust port | How far the jet can turn |
 
 ## Wind Tunnel tab
 
 | Place | To add |
 |---|---|
-| Control surfaces | The list shows the surfaces sketched in the Model tab, with the angle to test. The typed span and chord shares go away |
-| Control surfaces | Their effect in the detailed method. The tab notes that they are drawn straight |
 | Air | Turbulence of the tunnel |
 | Shown on the model | One choice for the colours: pressure, lift, forward force and drag, or turbulence |
 | Shown on the model | Vortices, in the detailed method |

@@ -256,7 +256,7 @@ class Openings:
         if f["kind"] == "Window":
             P.field("Behind it", Choice(["Metal", "Absorber", "Open"], f["behind"], lambda v: self.change(behind=v))).setToolTip(
                 "Metal: right behind the last layer. Absorber: nothing comes back. Open: radar passes through, and is not followed further")
-            P.add(label("The glass and any film on it are a stack in the Layers tab. It starts as 5 mm of window glass. Add a thin resistive sheet for a metal film.", "muted"))
+            P.add(label("The glass and any film on it are a stack in the Layers tab. It starts as 5 mm of window glass. For a metal film, add a layer of gold window film.", "muted"))
         else:
             self.duct(P, f, mm, deg)
         P.add(button("Remove", self.remove, "The surface closes again"))

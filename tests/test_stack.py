@@ -33,7 +33,7 @@ def test_library_reads_tables():
 
 def test_library_reads_conductors_and_absorbers():
     lib = library()
-    for name, sigma in (("Gold", 4.517e7), ("Titanium alloy A-110AT", 6.112e5)):
+    for name, sigma in (("Gold, solid", 4.517e7), ("Titanium alloy A-110AT", 6.112e5)):
         r = flat_response(Stack(base=AIR, layers=[Layer(name, 1e-3)]), F, 0, lib)["R"][0]
         assert 1 - r == pytest.approx(4 * np.sqrt(np.pi * F * 4e-7 * np.pi / sigma) / ETA0, rel=.02)    # skin-effect loss
         assert lib[name].water == "waterproof" and not lib[name].props(F)[2]

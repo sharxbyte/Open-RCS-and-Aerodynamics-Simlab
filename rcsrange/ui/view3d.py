@@ -36,15 +36,20 @@ def _poly(V):
 
 
 class View3D(QVTKRenderWindowInteractor):
-    """Right drag turns, middle drag moves, wheel up zooms in. A click without a drag selects, with the right or the left button.
+    """Right drag turns, middle drag moves, wheel up zooms in. A left click chooses, and a right click without a drag asks for a menu.
 
-    A left drag draws a lasso where can_lasso is set, and turns the view elsewhere. grab_mouse, if set, is called with (event name, position, buttons, modifiers) and may
-    return True to take over the mouse, for placing, dragging and brushing.
+    left_drag() says what a left drag does: "turn" the view, draw a "box" that stays and can be changed until Enter or Esc, or draw a free "line".
+    grab_mouse, if set, is called with (event name, position, buttons, modifiers) and may return True to take over the mouse, for placing,
+    dragging and brushing.
     """
     moved = Signal()                     # camera changed
-    clicked = Signal(QPointF, object)    # a click that was not a drag
+    clicked = Signal(QPointF, object)    # a left click that was not a drag
+    asked = Signal(QPointF)              # a right click that was not a drag
     hovered = Signal(QPointF)
-    lassoed = Signal(object, object)     # corners on the widget (n, 2), and the modifiers held at the end
+    lined = Signal(object)               # corners of a free line on the widget (n, 2)
+    started = Signal(object)             # a new box begins, with the modifiers held
+    boxed = Signal(object, bool)         # outline in the box (n, 2), and whether the mouse let go
+    confirmed = Signal()                 # Enter, while there is a box
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -56,8 +61,10 @@ class View3D(QVTKRenderWindowInteractor):
         self.grab_mouse = None
         self.min_dist, self.max_dist = 1e-4, 1e7
         self._last = self._press = None
-        self._taken = False
-        self.can_lasso, self._loop = False, None
+        self._taken = self._drag = False
+        self._does, self._mods = None, Qt.KeyboardModifier.NoModifier
+        self.left_drag, self._loop = (lambda: "turn"), None
+        self.shape, self.box, self._grip = "Rectangle", None, None
         self.setMouseTracking(True)
         self.setMinimumSize(120, 120)
         self.camera = self.ren.GetActiveCamera()
@@ -278,6 +285,92 @@ class View3D(QVTKRenderWindowInteractor):
             return o + d * (((at - o) @ n) / (d @ n))
         return hit(p1) - hit(p0)
 
+    # ------------------------------------------------------------ the box round a selection
+    HANDLES = ((0, 0), (.5, 0), (1, 0), (1, .5), (1, 1), (.5, 1), (0, 1), (0, .5))
+
+    def outline(self):
+        """The outline in the box, on the widget (n, 2)."""
+        a, b = np.array(self.box["at"][:2]), np.array(self.box["at"][2:])
+        return a + np.array(self.box["loop"]) * (b - a)
+
+    def grip_at(self, p):
+        """What a point on the widget holds: the number of a handle, "in" for the inside of the box, or None."""
+        if self.box is None:
+            return None
+        x0, y0, x1, y1 = self.box["at"]
+        d = [max(abs(p.x() - x0 - u * (x1 - x0)), abs(p.y() - y0 - w * (y1 - y0))) for u, w in self.HANDLES]
+        if min(d) <= 9:
+            return int(np.argmin(d))
+        return "in" if x0 < p.x() < x1 and y0 < p.y() < y1 else None
+
+    def drop_box(self):
+        if self.box is not None:
+            self.box = self._grip = None
+            self.unsetCursor()
+            self._show_outline()
+
+    def _begin_box(self, p):
+        loop = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        if self.shape == "Oval":
+            t = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+            loop = np.c_[.5 + .5 * np.cos(t), .5 + .5 * np.sin(t)]
+        self.box = dict(at=[p.x(), p.y()] * 2, loop=loop, free=[(p.x(), p.y())] if self.shape == "Lasso" else None)
+        self._grip = "new"
+
+    def _pull_box(self, p, dx, dy):
+        b, g = self.box, self._grip
+        if g == "new" and b["free"] is not None:
+            b["free"].append((p.x(), p.y()))
+            q = np.array(b["free"], float)
+            lo, hi = q.min(0), np.maximum(q.max(0), q.min(0) + 1)
+            b.update(at=[*lo, *hi], loop=(q - lo) / (hi - lo))
+        elif g == "new":
+            s = self._press
+            b["at"] = [min(s.x(), p.x()), min(s.y(), p.y()), max(s.x(), p.x()), max(s.y(), p.y())]
+        elif g == "in":
+            b["at"] = [v + (dy if i % 2 else dx) for i, v in enumerate(b["at"])]
+        else:
+            u, w = self.HANDLES[g]
+            x0, y0, x1, y1 = b["at"]
+            if u != .5:
+                x0, x1 = (min(x0 + dx, x1 - 4), x1) if u == 0 else (x0, max(x1 + dx, x0 + 4))
+            if w != .5:
+                y0, y1 = (min(y0 + dy, y1 - 4), y1) if w == 0 else (y0, max(y1 + dy, y0 + 4))
+            b["at"] = [x0, y0, x1, y1]
+
+    def _flat(self, name, P, segs, color, width):
+        """Lines, or points where segs is None, drawn flat on the window."""
+        P = np.asarray(P, float) / [max(self.width(), 1), max(self.height(), 1)]
+        d = _poly(np.c_[P[:, 0], 1 - P[:, 1], np.zeros(len(P))])
+        if segs is None:
+            d.SetVerts(_cells(np.arange(len(P))[:, None]))
+        else:
+            d.SetLines(_cells(segs))
+        m, c, a = vtkPolyDataMapper2D(), vtkCoordinate(), vtkActor2D()
+        c.SetCoordinateSystemToNormalizedViewport()
+        m.SetTransformCoordinate(c)
+        m.SetInputData(d)
+        a.SetMapper(m)
+        a.GetProperty().SetColor(*theme.rgb(color))
+        a.GetProperty().SetLineWidth(width)
+        a.GetProperty().SetPointSize(width * self.devicePixelRatioF())
+        self._put(name, a)
+
+    def _show_outline(self):
+        self.remove("box_")
+        P = np.array(self._loop) if self._loop else self.outline() if self.box is not None else None
+        if P is not None and len(P) > 1:
+            i = np.arange(len(P))
+            self._flat("box_line", P, np.c_[i, np.roll(i, -1)], "pick", 2)
+            if self.box is not None and self._grip != "new":
+                x0, y0, x1, y1 = self.box["at"]
+                H = np.array([[x0 + u * (x1 - x0), y0 + w * (y1 - y0)] for u, w in self.HANDLES])
+                if len(P) != 4:
+                    self._flat("box_rim", H, np.c_[np.arange(8), np.roll(np.arange(8), -1)], "muted", 1)
+                self._flat("box_back", H, None, "window", 12)
+                self._flat("box_grip", H, None, "pick", 8)
+        self.redraw()
+
     # ------------------------------------------------------------ mouse
     def _ask(self, kind, e):
         return bool(self.grab_mouse and self.grab_mouse(kind, e.position(), e.buttons(), e.modifiers()))
@@ -285,12 +378,23 @@ class View3D(QVTKRenderWindowInteractor):
     def mousePressEvent(self, e):
         self.setFocus()
         self._press = self._last = e.position()
-        self._drag = False
+        self._drag, self._grip, self._does, self._mods = False, None, None, e.modifiers()
+        self._taken = False
+        if e.button() == Qt.MouseButton.LeftButton and self.box is not None and not e.modifiers() and (g := self.grip_at(e.position())) is not None:
+            self._grip = g
+            return
         self._taken = self._ask("press", e)
 
     def mouseMoveEvent(self, e):
         p = e.position()
         if self._last is None or not e.buttons():
+            g = self.grip_at(p)
+            if g is not None:
+                way = Qt.CursorShape
+                self.setCursor(way.SizeAllCursor if g == "in" else (way.SizeFDiagCursor, way.SizeVerCursor, way.SizeBDiagCursor, way.SizeHorCursor)[g % 4])
+                return
+            if self.box is not None:
+                self.unsetCursor()
             if not self._ask("hover", e):
                 self.hovered.emit(p)
             return
@@ -306,11 +410,22 @@ class View3D(QVTKRenderWindowInteractor):
         self._last = p
         b, left = e.buttons(), bool(e.buttons() & Qt.MouseButton.LeftButton)
         shift = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
-        if self.can_lasso and left:
-            self._loop = (self._loop or [(self._press.x(), self._press.y())]) + [(p.x(), p.y())]
-            self._show_loop()
-            return
-        if b & Qt.MouseButton.MiddleButton or shift:
+        if left:
+            if self._does is None:
+                self._does = "box" if self._grip is not None else self.left_drag()
+                if self._does == "box" and self._grip is None:
+                    self.started.emit(self._mods)
+                    self._begin_box(self._press)
+            if self._does == "box" and self.box is not None:
+                self._pull_box(p, dx, dy)
+                self._show_outline()
+                self.boxed.emit(self.outline(), False)
+            elif self._does == "line":
+                self._loop = (self._loop or [(self._press.x(), self._press.y())]) + [(p.x(), p.y())]
+                self._show_outline()
+            if self._does != "turn":
+                return
+        if b & Qt.MouseButton.MiddleButton or shift and left:
             m = self.plane_move(QPointF(0, 0), QPointF(dx, dy), self.focus())
             self.camera.SetPosition(*(self.eye() - m))
             self.camera.SetFocalPoint(*(self.focus() - m))
@@ -326,37 +441,25 @@ class View3D(QVTKRenderWindowInteractor):
         self.moved.emit()
 
     def mouseReleaseEvent(self, e):
-        if self._taken:
-            self._ask("release", e)
-        elif self._loop is not None and e.button() == Qt.MouseButton.LeftButton:
-            loop, self._loop = np.array(self._loop, float), None
-            self._show_loop()
-            if len(loop) > 2:
-                self.lassoed.emit(loop, e.modifiers())
-        elif self._press is not None and not self._drag and e.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
-            self.clicked.emit(e.position(), e.modifiers())
+        still = self._press is not None and not self._drag
+        loop, self._loop, grip, self._grip = self._loop, None, self._grip, None
+        taken, self._taken = self._taken, False
         self._press = self._last = None
-        self._taken = False
+        if taken:
+            self._ask("release", e)
+        elif loop is not None:
+            self._show_outline()
+            if len(loop) > 2:
+                self.lined.emit(np.array(loop, float))
+        elif grip is not None and not still:
+            self._show_outline()
+            if self.box is not None:
+                self.boxed.emit(self.outline(), True)
+        elif still and e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(e.position(), e.modifiers())
+        elif still and e.button() == Qt.MouseButton.RightButton:
+            self.asked.emit(e.position())
 
-    def _show_loop(self):
-        """The lasso, drawn flat on the window."""
-        old = self.actors.pop("lasso", None)
-        if old is not None:
-            self.ren.RemoveViewProp(old)
-        if self._loop:
-            P = np.array(self._loop) / [max(self.width(), 1), max(self.height(), 1)]
-            i = np.arange(len(P))
-            d = _poly(np.c_[P[:, 0], 1 - P[:, 1], np.zeros(len(P))])
-            d.SetLines(_cells(np.c_[i, np.roll(i, -1)]))
-            m, c, a = vtkPolyDataMapper2D(), vtkCoordinate(), vtkActor2D()
-            c.SetCoordinateSystemToNormalizedViewport()
-            m.SetTransformCoordinate(c)
-            m.SetInputData(d)
-            a.SetMapper(m)
-            a.GetProperty().SetColor(*theme.rgb("pick"))
-            a.GetProperty().SetLineWidth(2)
-            self._put("lasso", a)
-        self.redraw()
     def mouseDoubleClickEvent(self, e):
         self.mousePressEvent(e)
 
@@ -373,9 +476,12 @@ class View3D(QVTKRenderWindowInteractor):
         r = np.linalg.norm(d)
         self.camera.SetPosition(*(f + d / r * np.clip(r * k, self.min_dist, self.max_dist)))
 
-    # keys belong to the window's shortcuts, not to VTK
+    # keys belong to the window's shortcuts, not to VTK, but for Enter while there is a box
     def keyPressEvent(self, e):
-        e.ignore()
+        if self.box is not None and e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.confirmed.emit()
+        else:
+            e.ignore()
 
     def keyReleaseEvent(self, e):
         e.ignore()

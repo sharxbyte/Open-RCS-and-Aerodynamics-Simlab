@@ -8,7 +8,7 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
-from .. import flight, flow, gpu, hot, openings, section, thrust, tunnel
+from .. import flight, flow, gpu, hot, openings, section, surfaces, thrust, tunnel
 from .. import wind as W
 from ..rcs import dbsm
 from . import theme
@@ -116,14 +116,18 @@ class WindTab(QWidget):
         return f
 
     def feature(self, i, k, jet=True):
-        """Change a setting of a cut opening (i: its number), or of marked faces (i: their stack, with the name)."""
+        """Change a setting of a cut opening (i: its number), or of marked faces (i: "stack" or "mark", and its number)."""
         def f(v):
             self.win.begin("Change thrust", f"{self.opt['model']}port{i}{k}")
             m, j = self.m, self.p.models.index(self.m)
             if isinstance(i, tuple):
-                s = m.stacks[i[0]]
-                new = replace(s, jet={**thrust.JET, **(s.jet or {}), k: v}) if jet else replace(s, recovery=v)
-                self.p.models[j] = replace(m, stacks=[new if n == i[0] else x for n, x in enumerate(m.stacks)])
+                at = i[1]
+                if i[0] == "mark":                     # an intake cover
+                    self.p.models[j] = replace(m, marks=[{**x, k: v} if n == at else x for n, x in enumerate(m.marks)])
+                else:
+                    s = m.stacks[at]
+                    new = replace(s, jet={**thrust.JET, **(s.jet or {}), k: v}) if jet else replace(s, recovery=v)
+                    self.p.models[j] = replace(m, stacks=[new if n == at else x for n, x in enumerate(m.stacks)])
                 self.win.touch()
                 QTimer.singleShot(0, self.build)
                 return
@@ -244,10 +248,10 @@ class WindTab(QWidget):
         else:
             self.control_list(P, s)
         ports, done = [(i, f) for i, f in enumerate(m.features) if f["kind"] != "Window"], set()
-        for f in openings.marked(m):                   # patches of one stack share their settings
-            if f["stack"] not in done:
-                done.add(f["stack"])
-                ports.append(((f["stack"],), {**f, "name": m.stacks[f["stack"]].name}))
+        for f in openings.marked(m):                   # patches of one thing share their settings
+            if f["at_list"] not in done:
+                done.add(f["at_list"])
+                ports.append((f["at_list"], {**f, "name": f["of"]}))
         if o["flight"] != "gliding":
             P.head("Thrust")
             if not any(f["kind"] == "Thrust port" for _, f in ports):
@@ -277,11 +281,35 @@ class WindTab(QWidget):
         P.add(button("Calculate flight", self.run_flight))
 
     def control_list(self, P, s):
-        ks = [asdict(k) for k in s["controls"]]
+        ks = [{n: v for n, v in asdict(k).items() if n != "pieces"} for k in s["controls"] if not k.pieces]
+        for i, k, ps in surfaces.marked(self.m):
+            put = lambda n, i=i: self.feature(("mark", i), n, False)
+            upright = ps and all(abs(p.hinge[2]) > .8 for p in ps)
+            if not ks and i == next(j for j, *_ in surfaces.marked(self.m)):
+                P.head("Control surfaces")
+            P.add(label(k["name"], wrap=False))
+            if not ps:
+                continue
+            P.field("Angle, trailing edge to the left" if upright else "Angle, trailing edge down", Number(k["angle"], "°", 1, -k["limit"], k["limit"], 1, fn=put("angle")))
+            P.field("Largest angle", Number(k["limit"], "°", 1, 1, 60, 0, fn=put("limit")))
+            if len({p.side for p in ps}) > 1:
+                P.add(check("The two sides move opposite ways", k["opposite"], put("opposite")))
+            if not k["opposite"] and not upright:
+                P.add(check("Used to hold the nose", k["trim"], put("trim")))
+        for x in surfaces.problems(self.m):
+            P.add(label(x + ".", "warn"))
+        if surfaces.turned(self.m):
+            P.add(label("The radar sees the surfaces at these angles too, in the Test Range and Report tabs. The model itself stays as it is.", "muted"))
+        if not ks:
+            if not surfaces.marked(self.m):
+                P.head("Control surfaces")
+                P.add(label("To add one, choose its faces at a trailing edge in the Model tab and mark them as a control surface. Their front edge becomes the hinge.", "muted"))
+            return
 
         def put(i, k):
             return self.change(f"control{i}{k}", make=lambda v: {"controls": [{**c, k: v} if n == i else c for n, c in enumerate(ks)]})
         P.head("Control surfaces")
+        P.add(label("Set by shares of the span, as in older projects. New ones are marked on the model, in the Model tab.", "muted"))
         for i, c in enumerate(ks):
             P.field("Name", self.text(c["name"], put(i, "name")))
             P.field("Angle, trailing edge down", Number(c["angle"], "°", 1, -60, 60, 1, fn=put(i, "angle")))
@@ -292,8 +320,6 @@ class WindTab(QWidget):
             if not c["opposite"]:
                 P.add(check("Used to hold the nose", c["trim"], put(i, "trim")))
             P.add(button("Remove", lambda i=i: self.change("controls")([c for n, c in enumerate(ks) if n != i])))
-        new = asdict(W.Control(name=f"Control {len(ks) + 1}", inner=.1 if not ks else .6, outer=.6 if not ks else .95))
-        P.add(button("Add control surface", lambda: self.change("controls")([*ks, new])))
 
     @staticmethod
     def text(value, fn):
@@ -403,6 +429,8 @@ class WindTab(QWidget):
                      ["Turning moment, nose right", f"{r['yaw'] * n * r['span']:.3g} N·m", f"{r['yaw']:.4f}"]]
         if r["vortex"]:
             rows += [["Lift from edge vortices, included above", self.force(r["vortex"] * n), f"{r['vortex']:.3f}"]]
+        for k, v in (r.get("hinge") or {}).items():
+            rows += [[f"Air on the hinge of {k}", f"{abs(v):.3g} N·m, pushing it {'down' if v > 0 else 'up'}", ""]]
         P.add(Table(["Part", "Amount", "Coefficient"], rows))
         P.add(label(f"Area seen from above {r['area']:.4g} m², span {r['span']:.4g} m, mean chord {r['chord']:.4g} m, Reynolds number {r['re']:.3g}. Moments are about a quarter of the mean chord.", "muted"))
         c = r["curve"]
@@ -573,6 +601,7 @@ class WindTab(QWidget):
             self.scale.set([theme.c("mesh"), theme.c("mesh")], [])
             self.key_text.setText("No airflow for these settings yet.")
         self.scale.setVisible(r is not None)
+        self.draw_surfaces(m)
         if o["arrows"]:
             s = flight.settings(m)
             if s["cg"] is not None:
@@ -598,6 +627,24 @@ class WindTab(QWidget):
             self.framed = m.id
             v.look((m.V.min(0) + m.V.max(0)) / 2, 2.2 * size, 35, 25)
         v.redraw()
+
+    def draw_surfaces(self, m):
+        """The hinges of marked control surfaces, and those in use at their angle, with the angle beside them."""
+        v = self.view
+        ks = surfaces.marked(m)
+        for i, k, ps in ks:
+            for j, p in enumerate(ps):
+                v.lines(f"w_hinge{i}_{j}", p.line(), [[0, 1]], "s4", 4, front=True)
+                if k["angle"]:
+                    v.label(f"w_hinge{i}_{j}_t", p.line().mean(0), f"{k['name']} {surfaces.angle_of(k, p):+g}°", "text", 12)
+        if surfaces.turned(m):
+            try:
+                x = surfaces.moved(m)
+            except ValueError as e:
+                self.win.message(str(e), "warn")
+                return
+            on = np.isin(x.tags[:, 1], [i for i, k, _ in ks if k["angle"]])
+            v.mesh("w_turned", x.V, x.F[on], "s4", opacity=.75, over=True)
 
     def arrow(self, name, at, d, color, text):
         at, d = np.asarray(at, float), np.asarray(d, float)

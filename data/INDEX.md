@@ -9,6 +9,7 @@ An empty cell means unknown, never zero. Known problems are in [DATA_NOTES.md](.
 | Table | What it holds | Rows | Main columns |
 |---|---|---|---|
 | [radar_permittivity.csv](materials/radar_permittivity.csv) | Permittivity and loss at single frequencies | 107 | material, condition, frequency_ghz, eps_real, loss_tangent, source, status |
+| [films.csv](materials/films.csv) | Resistance per square of window films | 3 | material, ohm_per_square, thickness_nm, made, source, location, status |
 | [conductors.csv](materials/conductors.csv) | Conductivity of metals, aerospace alloys and carbon fibre | 9 | material, condition, conductivity_s_m, heat_k_w_mk, source, status |
 | [magnetic_absorbers.csv](materials/magnetic_absorbers.csv) | Permittivity and permeability of absorbers in epoxy and in silicone, by frequency | 190 | material, condition, frequency_ghz, eps_real, eps_imag, mu_real, mu_imag, status |
 | [thermal.csv](materials/thermal.csv) | Expansion, stiffness, strength, heat and temperature limits, by temperature | 554 | material, property, temperature_c, value, source, location, status |
@@ -82,7 +83,8 @@ The program reads the echo limits, the finishes, the roughness scale and the mis
 | Concrete, brick and stone | radar_permittivity: slab, concrete brick, red brick, marble, granite. itu_p2040_4_fits: concrete, brick, marble |
 | Ceramics | radar_permittivity: alumina in five grades, silicon nitride, aluminium nitride, zirconia, porcelain, mullite, tile |
 | Ground | itu_p2040_4_fits: very dry, medium dry and wet ground |
-| Metals | conductors: gold, copper, aluminium, titanium and nickel alloys. itu_p2040_4_fits: one generic metal |
+| Window films | films: gold, by resistance per square |
+| Metals | conductors: solid gold, copper, aluminium, titanium and nickel alloys. itu_p2040_4_fits: one generic metal |
 | Radar absorbers | magnetic_absorbers: black iron oxide and carbonyl iron, each in epoxy and silicone. radar_permittivity: silicon carbide fibre, carbon nanotubes |
 | Composites and radomes | conductors: carbon fibre. radar_permittivity: glass and quartz laminates, resins, aramid honeycomb |
 | Cardboard | radar_permittivity: flat and corrugated |

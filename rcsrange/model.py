@@ -42,10 +42,16 @@ class Model:
     bare: object = None            # the Model before its openings were cut, while it has any
     opens: np.ndarray | None = None      # per face: 16 x opening + 8 if on the mirrored side + role, or -1 for the body
     air: dict | None = None        # mass, centre of gravity and control surfaces for the wind tunnel, see flight.py
+    tags: np.ndarray | None = None      # per face: (group, mark), indices into the two lists below, or -1. See parts.py
+    groups: list = field(default_factory=list)        # dict(name, parent): groups of faces, each perhaps inside another
+    marks: list = field(default_factory=list)         # dict(name, part, ...): what some faces are, over the stack they keep
 
     def __post_init__(self):
-        self.V = np.asarray(self.V, float).reshape(-1, 3)
-        self.F = np.asarray(self.F, np.int64).reshape(-1, 3)
+        self.V, self.F = np.asarray(self.V, float), np.asarray(self.F, np.int64)
+        if self.V.ndim != 2 or self.V.shape[1] != 3:   # the same array stays the same, so that figures kept for a shape stay valid
+            self.V = self.V.reshape(-1, 3)
+        if self.F.ndim != 2 or self.F.shape[1] != 3:
+            self.F = self.F.reshape(-1, 3)
         if self.locked is None or len(self.locked) != len(self.V):
             self.locked = np.zeros(len(self.V), bool)
         if self.face_stack is None or len(self.face_stack) != len(self.F):
@@ -54,6 +60,8 @@ class Model:
             self.face_dir = np.zeros(len(self.F))
         if self.opens is None or len(self.opens) != len(self.F):
             self.opens = np.full(len(self.F), -1)
+        if self.tags is None or len(self.tags) != len(self.F):
+            self.tags = np.full((len(self.F), 2), -1)
         if self.first is None:
             self.first = (self.V, self.F)
 
@@ -62,6 +70,14 @@ class Model:
 
     def mesh(self):
         return trimesh.Trimesh(self.V, self.F, process=False)
+
+    def of(self, src):
+        """What faces made from old ones take over from them. src: the old face of each new one."""
+        return dict(face_stack=self.face_stack[src], face_dir=self.face_dir[src], tags=self.tags[src])
+
+    def kinds(self):
+        """A number per face, the same for faces with one stack, group and mark."""
+        return np.unique(np.c_[self.face_stack, self.tags], axis=0, return_inverse=True)[1].reshape(-1)
 
     def edited(self, **k):
         """Changed into a mesh: whatever the solid knew no longer holds."""
@@ -240,11 +256,10 @@ def _resolid(m: Model, shape, **place):
         if (d > 1e-6 * m.size()).any():
             raise ValueError("That would move a locked node. Unlock it first")
         locked[i] = True
-    fs, fd = np.zeros(len(q["F"]), np.int64), np.zeros(len(q["F"]))
-    if m.face_stack.any() or m.face_dir.any():
-        old = _parent_faces(m, q["V"], q["F"], q["part"])
-        fs, fd = m.face_stack[old], m.face_dir[old]
-    return replace(m, recipe=None, locked=locked, face_stack=fs, face_dir=fd, **q)
+    kept = dict(face_stack=None, face_dir=None, tags=None)
+    if m.face_stack.any() or m.face_dir.any() or (m.tags >= 0).any():
+        kept = m.of(_parent_faces(m, q["V"], q["F"], q["part"]))
+    return replace(m, recipe=None, locked=locked, **kept, **q)
 
 
 def _parent_faces(m, V, F, part):
@@ -447,9 +462,24 @@ def mirror_half(m: Model, side=1):
                         cad.mirror_half(solid_of(m), n * d / k + shift, n, 4 * m.size() / k))
     h = m.V @ n - d
     h = np.where(np.abs(h) < 1e-6 * m.size(), 0, h)
-    F, keep = m.F, (h[m.F] > 0).any(1)
-    over = keep & (h[F] < 0).any(1)
-    tri, src, V, lock, cut = [F[keep & ~over]], [np.nonzero(keep & ~over)[0]], [m.V], [m.locked], {}
+    V, F, src, lock, h = _cut_at(m, h)
+    keep = (h[F] > 0).any(1)
+    F, src = F[keep], src[keep]
+    if not len(F):
+        raise ValueError("There is nothing on that side of the mirror plane")
+    V = np.where((h == 0)[:, None], V - ((V @ n - d)[:, None] * n), V)
+    flip = np.where(h == 0, np.arange(len(V)), np.arange(len(V)) + len(V))
+    out = _compact(m, np.vstack([V, reflect((*n, d), V)]), np.vstack([F, flip[F][:, ::-1]]), np.tile(src, 2), np.r_[lock, lock])
+    return replace(out, face_dir=np.r_[m.face_dir[src], -m.face_dir[src]])
+
+
+def _cut_at(m, h):
+    """(V, F, old face of each, locked, h) with every face that crosses a plane cut along it. h: height of each node over the plane.
+
+    The surface keeps its exact shape and volume, because both pieces of a cut face stay."""
+    F = m.F
+    over = (h[F] > 0).any(1) & (h[F] < 0).any(1)
+    tri, src, V, cut = [F[~over]], [np.nonzero(~over)[0]], [m.V], {}
 
     def at(a, b):                                      # the node where an edge meets the plane
         key = (min(a, b), max(a, b))
@@ -460,28 +490,31 @@ def mirror_half(m: Model, side=1):
         return cut[key]
     new = []
     for i in np.nonzero(over)[0]:
-        ring = []
-        for j in range(3):
-            a, b = int(F[i, j]), int(F[i, (j + 1) % 3])
-            if h[a] >= 0:
-                ring.append(a)
-            if h[a] * h[b] < 0:
-                ring.append(at(a, b))
-        new += [((ring[0], ring[j], ring[j + 1]), i) for j in range(1, len(ring) - 1)]
+        for side in (1, -1):
+            ring = []
+            for j in range(3):
+                a, b = int(F[i, j]), int(F[i, (j + 1) % 3])
+                if side * h[a] >= 0:
+                    ring.append(a)
+                if h[a] * h[b] < 0:
+                    ring.append(at(a, b))
+            new += [((ring[0], ring[j], ring[j + 1]), i) for j in range(1, len(ring) - 1)]
     if new:
         tri.append(np.array([x for x, _ in new]))
         src.append(np.array([i for _, i in new]))
-    F, src, V = np.concatenate(tri), np.concatenate(src), np.concatenate(V)
-    if not len(F):
-        raise ValueError("There is nothing on that side of the mirror plane")
-    lock.append(np.zeros(len(cut), bool))
-    lock = np.concatenate(lock)
-    h = np.r_[h, np.zeros(len(cut))]
-    V = np.where((h == 0)[:, None], V - ((V @ n - d)[:, None] * n), V)
-    flip = np.where(h == 0, np.arange(len(V)), np.arange(len(V)) + len(V))
-    out = _compact(m, np.vstack([V, reflect((*n, d), V)]), np.vstack([F, flip[F][:, ::-1]]), np.tile(m.face_stack[src], 2),
-                   np.r_[m.face_dir[src], -m.face_dir[src]], np.r_[lock, lock])
-    return out
+    return np.concatenate(V), np.concatenate(tri), np.concatenate(src), np.r_[m.locked, np.zeros(len(cut), bool)], np.r_[h, np.zeros(len(cut))]
+
+
+def split_at_mirror(m: Model):
+    """The same surface with the faces that cross the mirror plane cut along it, so that each lies on one side. Solids do not need it."""
+    if m.cad or m.mirror is None:
+        return m
+    h = m.V @ np.asarray(m.mirror[:3]) - m.mirror[3]
+    h = np.where(np.abs(h) < 1e-6 * m.size(), 0, h)
+    if not ((h[m.F] > 0).any(1) & (h[m.F] < 0).any(1)).any():
+        return m
+    V, F, src, lock, _ = _cut_at(m, h)
+    return _compact(m, V, F, src, lock)
 
 
 def _twin(m, edit, at):
@@ -494,9 +527,13 @@ def find_symmetry(m: Model, points=1500):
     """(plane, unevenness) of the most likely mirror plane. 0.03 means the halves differ by 3% of their width.
 
     Measured as the largest of two figures, over half the width: how far reflected points lie from the surface, and how
-    far the outlines of the two halves differ. A row of nodes along the middle of the body, such as the spine and belly
-    of an aircraft, sets the plane, so one long wing does not pull it aside. Without one it passes through the centre of area.
+    far the outlines of the two halves differ.
+
+    The plane is the middle of the body. It is looked for at the centre of area, halfway between the two sides, at rows of
+    nodes, such as a spine, and halfway between two such rows, such as the edges of a flat back. The place where most of the
+    surface finds its own image wins, so neither one long wing nor a row of nodes beside the middle pulls it aside.
     """
+    from scipy.optimize import minimize_scalar
     from scipy.spatial import cKDTree
     t, n, a = face_geometry(m.V, m.F)
     mid = np.average(t.mean(1), axis=0, weights=np.maximum(a, 1e-300))
@@ -514,6 +551,16 @@ def find_symmetry(m: Model, points=1500):
     P, best = np.vstack([c[np.minimum(pick, len(c) - 1)], m.V[np.linspace(0, len(m.V) - 1, min(len(m.V), 500)).astype(int)]]), []
     axes = [np.array([0, 1.0, 0]), np.array([1.0, 0, 0]), np.array([0, 0, 1.0])]
     E = np.unique(np.sort(np.concatenate([m.F[:, [0, 1]], m.F[:, [1, 2]], m.F[:, [2, 0]]]), 1), axis=0)
+
+    def off(v, d):
+        """How far the images of the points lie from the surface."""
+        Q = reflect((*v, d), P)
+        k = tree.query(Q, k=min(12, len(c)))[1].reshape(len(P), -1)
+        hit = trimesh.triangles.closest_point(tri[k].reshape(-1, 3, 3), np.repeat(Q, k.shape[1], 0))
+        return np.linalg.norm(hit - np.repeat(Q, k.shape[1], 0), axis=1).reshape(len(P), -1).min(1)
+
+    def most(r):                                       # what most of the surface does, whatever one wing or one mast does
+        return float(np.sort(r)[:int(.8 * len(r))].mean())
     for v in axes + [x for x in w if max(abs(x @ y) for y in axes) < .9999]:
         x = m.V @ v
         half = np.ptp(x) / 2
@@ -521,30 +568,37 @@ def find_symmetry(m: Model, points=1500):
             continue
         near = np.round(x[np.abs(x - v @ mid) < .25 * half] / (1e-4 * half)).astype(np.int64)
         lines, count = np.unique(near, return_counts=True)
-        for d, spine in [(v @ mid, False)] + [(k * 1e-4 * half, True) for k in lines[np.argsort(-count, kind="stable")[:3]]]:
-            if spine:
-                s = np.linalg.svd(m.V[np.abs(x - d) < 2e-4 * half] - mid, compute_uv=False) if (np.abs(x - d) < 2e-4 * half).sum() > 2 else [0]
-                if s[0] < .3 * m.size() or len(s) < 2 or s[1] < .02 * m.size():
-                    continue
-            h = x[E] - d
-            over = h[:, 0] * h[:, 1] < 0               # where edges cross the plane, both halves reach it
-            at = m.V[E[over, 0]] + (h[over, 0] / (h[over, 0] - h[over, 1]))[:, None] * (m.V[E[over, 1]] - m.V[E[over, 0]])
-            up, low = np.vstack([m.V[x > d - 2e-4 * half], at]), reflect((*v, d), np.vstack([m.V[x < d + 2e-4 * half], at]))
-            if not len(up) or not len(low):
-                continue
-            Q = reflect((*v, d), P)
-            k = tree.query(Q, k=min(12, len(c)))[1].reshape(len(P), -1)
-            hit = trimesh.triangles.closest_point(tri[k].reshape(-1, 3, 3), np.repeat(Q, k.shape[1], 0))
-            r = np.linalg.norm(hit - np.repeat(Q, k.shape[1], 0), axis=1).reshape(len(P), -1).min(1)
-            u = max(np.percentile(r, 99.5), np.abs(up.max(0) - low.max(0)).max(), np.abs(up.min(0) - low.min(0)).max()) / half
-            best.append((float(u), (*map(float, v), float(d)), spine))
+        rows = []
+        for k in lines[np.argsort(-count, kind="stable")[:4]]:
+            on = np.abs(x - k * 1e-4 * half) < 2e-4 * half
+            s = np.linalg.svd(m.V[on] - m.V[on].mean(0), compute_uv=False) if on.sum() > 2 else [0]
+            if s[0] >= .3 * m.size() / 2 and len(s) > 1 and s[1] >= .01 * m.size():
+                rows.append(float(np.median(x[on])))
+        both = [(p + q) / 2 for i, p in enumerate(rows) for q in rows[:i] if abs(p - q) > 4e-4 * half]
+        trial = [(d, most(off(v, d)) / half, s) for d, s in [(d, True) for d in rows] + [(d, False) for d in (*both, (x.min() + x.max()) / 2, v @ mid)]]
+        low = min(s for _, s, _ in trial)
+        d, s, row = next(z for z in trial if z[1] <= low * 1.05 + 1e-4)      # a row of nodes first, where it does as well
+        if not row and s > 1e-4:                       # nothing marks the middle: look for it between
+            o = minimize_scalar(lambda z: most(off(v, z)), bounds=(d - .05 * half, d + .05 * half), method="bounded", options=dict(xatol=1e-4 * half, maxiter=25))
+            d, s = (float(o.x), o.fun / half) if o.fun / half < .9 * s else (d, s)
+        h = x[E] - d
+        over = h[:, 0] * h[:, 1] < 0                   # where edges cross the plane, both halves reach it
+        at = m.V[E[over, 0]] + (h[over, 0] / (h[over, 0] - h[over, 1]))[:, None] * (m.V[E[over, 1]] - m.V[E[over, 0]])
+        up, low = np.vstack([m.V[x > d - 2e-4 * half], at]), reflect((*v, d), np.vstack([m.V[x < d + 2e-4 * half], at]))
+        if not len(up) or not len(low):
+            continue
+        u = max(np.percentile(off(v, d), 99.5), np.abs(up.max(0) - low.max(0)).max(), np.abs(up.min(0) - low.min(0)).max()) / half
+        best.append((float(u), (*map(float, v), float(d)), s, row))
     if not best:
         return None, 1.0
     low = min(b[0] for b in best)
-    if low > .005 and any(s and u < .2 for u, _, s in best):
-        best = [b for b in best if b[2]]
+    if low > .005:                                     # a slanted plane can halve a craft better than its own spine does
+        best = [b for b in best if b[3] and b[0] <= min(3 * low, .2)] or best
         low = min(b[0] for b in best)
-    return next((p, u) for u, p, _ in best if u <= low + .002)      # left and right first, where several fit
+    if low > .05:                                      # no plane fits everything: the one that fits most of the body
+        low = min(b[2] for b in best)
+        return next((p, u) for u, p, s, _ in best if s <= low + .002)
+    return next((p, u) for u, p, _, _ in best if u <= low + .002)      # left and right first, where several fit
 
 
 # ---------------------------------------------------------------- import, export, repair
@@ -616,7 +670,7 @@ def _carry(m: Model, t: trimesh.Trimesh):
     d, i = cKDTree(m.V).query(V)
     locked = m.locked[i] & (d < 1e-6 * max(m.size(), 1e-9))
     _, k = cKDTree(m.V[m.F].mean(1)).query(V[F].mean(1))
-    return m.edited(V=V, F=F, locked=locked, face_stack=m.face_stack[k], face_dir=m.face_dir[k])
+    return m.edited(V=V, F=F, locked=locked, **m.of(k))
 
 
 # ---------------------------------------------------------------- editing
@@ -784,7 +838,7 @@ def merge_close(m: Model, distance, nodes=None):
                 raise ValueError("That distance is larger than the whole shape")
             if whole and not _whole(F[ok]):
                 break
-            return _compact(m, V, F[ok], m.face_stack[ok], m.face_dir[ok], m.locked)
+            return _compact(m, V, F[ok], np.nonzero(ok)[0], m.locked)
         back = np.isin(group, undo)
         to[back], group[back] = np.nonzero(back)[0], -1
     raise ValueError("Nodes cannot be joined at that distance without damaging the surface. Use Simplify, which keeps the shape")
@@ -812,14 +866,15 @@ def merge_nodes(m: Model, nodes):
         V[keep] = m.V[nodes].mean(0)
     F = np.where(np.isin(m.F, nodes), keep, m.F)
     ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
-    return _compact(m, V, F[ok], m.face_stack[ok], m.face_dir[ok], m.locked)
+    return _compact(m, V, F[ok], np.nonzero(ok)[0], m.locked)
 
 
-def _compact(m, V, F, fs, fd, locked):
+def _compact(m, V, F, src, locked):
+    """A mesh with these faces, each made from the old one that src names, and only the nodes they use."""
     used = np.unique(F)
     idx = np.full(len(V), -1)
     idx[used] = np.arange(len(used))
-    return m.edited(V=V[used], F=idx[F], locked=locked[used], face_stack=fs, face_dir=fd)
+    return m.edited(V=V[used], F=idx[F], locked=locked[used], **m.of(src))
 
 
 def delete_faces(m: Model, faces):
@@ -834,7 +889,7 @@ def delete_faces(m: Model, faces):
     ok[np.asarray(faces, int)] = False
     if not ok.any():
         raise ValueError("A model needs at least one face")
-    return _compact(m, m.V, m.F[ok], m.face_stack[ok], m.face_dir[ok], m.locked)
+    return _compact(m, m.V, m.F[ok], np.nonzero(ok)[0], m.locked)
 
 
 def extrude(m: Model, faces, distance):
@@ -873,15 +928,13 @@ def extrude(m: Model, faces, distance):
     F[faces] = new[f]
     side = np.concatenate([np.stack([rim[:, 0], rim[:, 1], new[rim[:, 1]]], 1),
                            np.stack([rim[:, 0], new[rim[:, 1]], new[rim[:, 0]]], 1)])
-    parts, k = [F, side], m.face_stack[faces[0]]
+    parts = [F, side]
     extra = len(side)
     if not closed:                                # a sheet becomes a solid: keep its underside
         parts.append(f[:, ::-1])
         extra += len(f)
     F = np.concatenate(parts)
-    fs = np.r_[m.face_stack, np.full(extra, k)]
-    fd = np.r_[m.face_dir, np.zeros(extra)]
-    return _compact(m, V, F, fs, fd, np.r_[m.locked, np.zeros(len(used), bool)])
+    return _compact(m, V, F, np.r_[np.arange(len(m.F)), np.full(extra, faces[0])], np.r_[m.locked, np.zeros(len(used), bool)])
 
 
 def _faces_at(m, P, n):
@@ -949,7 +1002,7 @@ def refine(m: Model, max_edge, faces=None):
             add(s, p, y, z)
         F, i = np.concatenate(out), np.concatenate(old)
         src, todo = src[i], todo[i]
-    same = dict(V=V, F=F, face_stack=m.face_stack[src], face_dir=m.face_dir[src], locked=lk)
+    same = dict(V=V, F=F, locked=lk, **m.of(src))
     if faces is None:
         return m.edited(**same)
     return replace(m, opens=m.opens[src], wire=wire, part=m.part[src] if m.cad else None, **same)
@@ -978,7 +1031,7 @@ def join_parts(m: Model, others=()):
                   F=np.vstack([m.F] + [o.F + sum(len(q.V) for q in (m, *others)[:i + 1]) for i, o in enumerate(others)]),
                   locked=np.concatenate([m.locked] + [o.locked for o in others]),
                   face_stack=np.concatenate([m.face_stack] + [np.zeros(len(o.F), int) for o in others]),
-                  face_dir=np.concatenate([m.face_dir] + [o.face_dir for o in others]))
+                  face_dir=np.concatenate([m.face_dir] + [o.face_dir for o in others]), tags=np.vstack([m.tags] + [np.full((len(o.F), 2), -1) for o in others]))
     return _carry(big, t)
 
 
@@ -988,7 +1041,9 @@ def put_inside(m: Model, other: Model):
         return m
     return m.edited(V=np.vstack([m.V, other.V]), F=np.vstack([m.F, other.F + len(m.V)]), locked=np.concatenate([m.locked, other.locked]),
                     face_stack=np.concatenate([m.face_stack, other.face_stack + len(m.stacks)]), face_dir=np.concatenate([m.face_dir, other.face_dir]),
-                    stacks=[*m.stacks, *other.stacks])
+                    stacks=[*m.stacks, *other.stacks], marks=[*m.marks, *other.marks],
+                    groups=[*m.groups, *({**g, "parent": -1 if g["parent"] < 0 else g["parent"] + len(m.groups)} for g in other.groups)],
+                    tags=np.vstack([m.tags, np.where(other.tags < 0, -1, other.tags + [len(m.groups), len(m.marks)])]))
 
 
 def pieces(m: Model):
@@ -1034,8 +1089,8 @@ def tidy(m: Model, edge):
 
 
 def _fixed_nodes(m, pair, e, rim, n):
-    keep = m.locked.copy()
-    hard = ((n[pair[:, 0]] * n[pair[:, 1]]).sum(1) < np.cos(np.radians(8))) | (m.face_stack[pair[:, 0]] != m.face_stack[pair[:, 1]])
+    keep, kind = m.locked.copy(), m.kinds()
+    hard = ((n[pair[:, 0]] * n[pair[:, 1]]).sum(1) < np.cos(np.radians(8))) | (kind[pair[:, 0]] != kind[pair[:, 1]])
     keep[e[hard].ravel()] = True
     keep[rim.ravel()] = True
     return keep
@@ -1073,12 +1128,12 @@ def _shorten(m, shortest, longest):
         busy[ring] = True
     F = at[m.F]
     ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
-    return _compact(m, m.V, F[ok], m.face_stack[ok], m.face_dir[ok], m.locked)
+    return _compact(m, m.V, F[ok], np.nonzero(ok)[0], m.locked)
 
 
 def _flip(m, longest, rounds=6):
     """Turn the shared edge of two level faces when the other diagonal gives better triangles (Delaunay)."""
-    F = m.F.copy()
+    F, kind = m.F.copy(), m.kinds()
     for _ in range(rounds):
         t, n, a = face_geometry(m.V, F)
         pair, e, _, _ = _adjacency(replace(m, F=F))
@@ -1091,7 +1146,7 @@ def _flip(m, longest, rounds=6):
             return (u * v).sum(1) / np.maximum(np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1), 1e-300)
         wide = np.arccos(np.clip(cosat(c), -1, 1)) + np.arccos(np.clip(cosat(d), -1, 1)) > np.pi + 1e-3
         level = (n[f] * n[g]).sum(1) > np.cos(np.radians(3))
-        s = np.nonzero(wide & level & (m.face_stack[f] == m.face_stack[g]) & (m.face_dir[f] == m.face_dir[g]) & (c != d)
+        s = np.nonzero(wide & level & (kind[f] == kind[g]) & (m.face_dir[f] == m.face_dir[g]) & (c != d)
                        & (np.linalg.norm(V[c] - V[d], axis=1) <= longest))[0]
         have = {tuple(x) for x in np.sort(e, 1)}
         used, done = np.zeros(len(F), bool), 0
@@ -1334,11 +1389,12 @@ def _adjacency(m: Model):
     return np.stack([f[s], f[s + 1]], 1), k[s], k[start[count == 1]], f[start[count == 1]]
 
 
-def areas(m: Model, crease=CREASE):
-    """Label faces by smooth area: no edge sharper than the crease inside, and one stack."""
+def areas(m: Model, crease=CREASE, kind=None):
+    """Label faces by smooth area: no edge sharper than the crease inside, and one stack, or one of the kinds given per face."""
+    kind = m.face_stack if kind is None else kind
     _, n, _ = face_geometry(m.V, m.F)
     pair, _, _, _ = _adjacency(m)
-    ok = ((n[pair[:, 0]] * n[pair[:, 1]]).sum(1) > np.cos(crease)) & (m.face_stack[pair[:, 0]] == m.face_stack[pair[:, 1]])
+    ok = ((n[pair[:, 0]] * n[pair[:, 1]]).sum(1) > np.cos(crease)) & (kind[pair[:, 0]] == kind[pair[:, 1]])
     p = pair[ok]
     g = sp.coo_matrix((np.ones(len(p)), (p[:, 0], p[:, 1])), (len(m.F), len(m.F)))
     return sp.csgraph.connected_components(g, directed=False)[1]
@@ -1349,7 +1405,7 @@ def patches(m: Model):
     the crease is made finer until they no longer do."""
     first, (_, _, a) = None, face_geometry(m.V, m.F)
     for k in (CREASE,) if m.cad else (CREASE, np.radians(15), np.radians(8)):
-        lab = areas(m, k)
+        lab = areas(m, k, m.kinds())
         first = (lab, k) if first is None else first
         if np.bincount(lab, a).max() < .6 * a.sum():
             return lab, k

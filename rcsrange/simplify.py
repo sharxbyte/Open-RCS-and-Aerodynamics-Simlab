@@ -361,7 +361,9 @@ class Job:
         V, F, at, n, loops = closed_up(V, F, close)
         self.check()
         progress(.4)
-        ids = np.r_[m.face_stack[self.src], np.full(len(F) - n, -1)]
+        kind = m.kinds()                               # borders between stacks, groups and marks stay where they are
+        self.first = np.unique(kind, return_index=True)[1]
+        ids = np.r_[kind[self.src], np.full(len(F) - n, -1)]
         self.hold = np.where(at >= 0, hold[at], False)
         self.holes, self.widest = (len(loops), max((float(np.linalg.norm(np.ptp(V[q], axis=0))) for q in loops), default=0.0)) if close else (0, 0.0)
         if close and not clean:
@@ -484,9 +486,9 @@ class Job:
         """The new model, with the faces that were left alone put back and the same places joined again."""
         from scipy.spatial import cKDTree
         m = self.m
-        fs = np.maximum(ids, 0)
+        src = self.first[np.maximum(ids, 0)]
         if self.partial:
-            F, fs, V = np.vstack([F, m.F[self.rest] + len(V)]), np.r_[fs, m.face_stack[self.rest]], np.vstack([V, m.V])
+            F, src, V = np.vstack([F, m.F[self.rest] + len(V)]), np.r_[src, self.rest], np.vstack([V, m.V])
             V, F = weld(V, F, 1e-9 * self.size)
         used, f = np.unique(F, return_inverse=True)
         V, F = V[used], f.reshape(-1, 3)
@@ -494,7 +496,7 @@ class Job:
         if m.locked.any():
             d, i = cKDTree(V).query(m.V[m.locked])
             locked[i[d < 1e-9 * self.size]] = True
-        return m.edited(V=V, F=F, locked=locked, face_stack=fs, face_dir=None)
+        return m.edited(V=V, F=F, locked=locked, **{**m.of(src), "face_dir": None})
 
     def preview(self, distance, angle, flat=True):
         r = self.run(distance, angle, flat)

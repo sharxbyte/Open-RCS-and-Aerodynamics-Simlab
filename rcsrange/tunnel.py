@@ -10,7 +10,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from . import flight, flow, hot, openings, section, thrust
+from . import flight, flow, hot, openings, section, surfaces, thrust
 from . import wind as W
 from .const import C0
 from .materials import library
@@ -69,6 +69,11 @@ def _plain(r):
     return out
 
 
+def d_q(air, mach):
+    """Dynamic pressure, Pa."""
+    return .5 * air.rho * (mach * air.a) ** 2
+
+
 def dressed(m, body, mach, height, warmer=0.0, mats=None):
     """The body with the surface finish and skin temperatures of its layers, for the friction."""
     return hot.dress(body, m, mats or library(), mach, W.atmosphere(height, warmer))
@@ -97,7 +102,11 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
                 tick(.4 + .5 * (i + 1) / len(flight.ALPHAS))
         air_lines, jumps = surface_lines(b, main.flow), np.zeros((0, 3))
     else:
-        b = dressed(m, whole(V, F), mach, o["height"], o.get("warmer", 0.0), mats)
+        x = surfaces.moved(m)                          # the same wing, with its control surfaces turned; its figures stay those of the straight one
+        b = whole(V, F)
+        if x is not m:
+            b = replace(whole(*outside(x)), area=b.area, span=b.span, chord=b.chord, centre=b.centre)
+        b = dressed(x, b, mach, o["height"], o.get("warmer", 0.0), mats)
         re = max(W.reynolds(air, mach, b.chord), 1e4)
         angles += [a for a in CURVE if a != o["alpha"]] if o["curve"] else []
         rows = []
@@ -111,8 +120,11 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
     tick(1.0)
     top, how = flight.stall_angle(b, mach, o["height"])
     notes = list(dict.fromkeys(([why] if why else []) + main.note + [n for r in rows for n in r.note]))
-    if s["controls"] and method == "Detailed" and any(k.angle for k in s["controls"]):
-        notes.append("Control surfaces are drawn straight in the detailed method. Their effect is in the quick method only")
+    if method == "Detailed" and any(k.angle and not k.pieces for k in s["controls"]):
+        notes.append("Control surfaces set by shares of the span stay straight in the detailed method. Mark their faces in the Model tab to turn them there too")
+    if method == "Quick" and any(k.angle for k in s["controls"]):
+        notes.append("The quick method gives a control surface its full ideal effect. Real air breaks away behind it at large angles, so the effect is then smaller")
+    notes += surfaces.problems(m)
     if method == "Detailed":
         notes.append("The detailed method counts friction as drag only, so its lift is a few percent too high")
     if m.features:
@@ -120,8 +132,9 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
     if o["alpha"] > top:
         notes.append(f"This angle is past the estimated stall at {top:.0f}°, so the lift shown is too high")
     d = _plain(main)
+    d["hinge"] = {k: float(v * d_q(air, mach)) for k, v in main.hinge.items()}
     d["friction"] = hot.friction_table(m, b, mats or library(), max(mach, .01), air)
-    d.update(model=m.name, height=o["height"], speed=mach * air.a, q=float(.5 * air.rho * (mach * air.a) ** 2), re=float(re), area=b.area, span=b.span,
+    d.update(model=m.name, height=o["height"], speed=mach * air.a, q=float(d_q(air, mach)), re=float(re), area=b.area, span=b.span,
              chord=b.chord, centre=b.centre.tolist(), V=b.V.astype(np.float32), F=b.F.astype(np.int32), cp=main.cp.astype(np.float32),
              lines=air_lines, shocks=jumps.astype(np.float32), notes=notes, stall=top, stall_how=how, tails=b.V[b.tails[:, :2]].astype(np.float32),
              curve=dict(alpha=[r.alpha for r in rows], lift=[r.lift for r in rows], drag=[r.drag for r in rows], pitch=[r.pitch for r in rows]))
@@ -347,7 +360,11 @@ def _rows(j):
 
 def shape_key(m):
     V, F = outside(m)
-    return hashlib.sha1(np.ascontiguousarray(V).tobytes() + np.ascontiguousarray(F).tobytes()).hexdigest()[:16]
+    h = hashlib.sha1(np.ascontiguousarray(V).tobytes() + np.ascontiguousarray(F).tobytes())
+    ks = [(i, {k: v for k, v in x.items() if k != "name"}) for i, x in enumerate(m.marks) if x["part"] == surfaces.PART]
+    if ks:
+        h.update(json.dumps(ks, sort_keys=True).encode() + np.isin(m.tags[:, 1], [i for i, _ in ks]).tobytes())
+    return h.hexdigest()[:16]
 
 
 def jets_key(m):

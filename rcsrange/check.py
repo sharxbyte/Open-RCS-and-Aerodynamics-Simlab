@@ -47,7 +47,7 @@ def _write_3mf(m, path):
 def _meshes(d):
     import trimesh
 
-    from . import openings, simplify
+    from . import openings, parts, simplify
     from .model import Model, merge_close, new_shape
     t = trimesh.creation.icosphere(5, 1.0)
     m = Model(1, "Ball", t.vertices, t.faces[20:])
@@ -55,7 +55,7 @@ def _meshes(d):
     assert r.closed and r.after < r.before / 3 and abs(r.volume) < .01
     assert len(simplify.simplify(m, .01).model.F) < r.before / 3 and len(merge_close(m, .05).F) < len(m.F)
     x, on = openings.imprint(r.model, openings.new_feature("Window", [0, 0, 1.0], [0, 0, 1], "Circle", .4, .4))
-    assert [f["kind"] for f in openings.marked(openings.mark(x, on, "Intake"))] == ["Intake"]
+    assert [f["kind"] for f in openings.marked(parts.mark(x, on, "Intake"))] == ["Intake"]
     b = openings.turned(new_shape(1, "Box"), np.array([[0.0, 1, 0], [-1, 0, 0], [0, 0, 1]]))
     assert b.cad is not None
     return f"{r.before:,} faces made {r.after:,} and watertight, and a sketch marked as an intake"

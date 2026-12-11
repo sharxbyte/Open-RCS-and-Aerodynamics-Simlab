@@ -11,24 +11,26 @@ from PySide6.QtGui import QBrush, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog, QLineEdit,
                                QListWidget, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import cad, design, flight, hot, openings, presets, sparam
+from .. import cad, design, flight, hot, openings, parts, presets, sparam, surfaces
 from ..const import C0
-from ..materials import AIR, PEC, THERMAL, import_table
-from ..model import (IMPORT_TYPES, KNOWN_UNIT, SHAPES, UNITS, Model, Surface, areas, both_faces, both_moves, both_nodes, delete_faces, patches, edge_chain, extrude, face_geometry,
-                     find_symmetry, finer, import_model, join_parts, merge_close, merge_nodes, mirror_half, morph, new_shape, put_inside, refine, repair,
-                     round_edges, round_some, sharp_edges, solid_of, tidy, tile_map, whole_parts)
+from ..materials import AIR, PEC, THERMAL, films, import_table
+from ..model import (IMPORT_TYPES, KNOWN_UNIT, SHAPES, UNITS, Model, Surface, areas, both_faces, both_moves, both_nodes, patches, edge_chain, face_geometry,
+                     find_symmetry, finer, import_model, join_parts, merge_close, mirror_half, morph, new_shape, put_inside, refine, repair,
+                     round_edges, sharp_edges, solid_of, split_at_mirror, tidy, tile_map, whole_parts)
 from ..openings import body_of, build as cut_openings, painted, through
 from ..project import under_water
 from ..rcs import Body, best_direction, dbsm, direction, scatter
-from ..stack import PARTS, Layer, Stack, flat_response, preset_stacks, rozanov_thickness
+from ..stack import Layer, Stack, flat_response, preset_stacks, rozanov_thickness
 from ..tile import METHODS, N, PATTERNS, formula_heights, interfaces, pattern_heights, shared_tile, suggest_tile
 from . import shape_tools, theme
+from .choosing import SHAPES as OUTLINES, Choosing
 from .openings_panel import Openings
 from .dialogs import BoardDialog, DesignDialog, DesignResults, MaterialDialog, PresetDialog, StackPlots, TouchstoneDialog
 from .view3d import View3D
 from .widgets import Choice, Number, Panel, Tabs, TileCanvas, button, check, height_image, label, row
 
 NAMES = {"cut-off pyramids": "Pyramids, cut off", "random": "Random, repeating", "rough": "Rough surface"}
+PART_COLOURS = {"Window": ("s1", "blue"), "Intake": ("s3", "green"), "Exhaust": ("s2", "orange"), "Control surface": ("s4", "purple"), "Intake cover": ("s5", "yellow")}
 LOOKS = direction(np.arange(0, 360, 15.0) + .7, 0)       # for the quick figure while dragging
 
 
@@ -40,7 +42,7 @@ class ModelTab(QWidget):
         super().__init__()
         self.win = win
         self.mid = None
-        self.mode = "Node"
+        self.mode = "Face"
         self.nodes, self.faces, self.edges = set(), set(), set()
         self.show_plane = None
         self.reach = 0.0
@@ -60,9 +62,10 @@ class ModelTab(QWidget):
         self.view = View3D()
         self.view.grab_mouse = self.mouse
         self.view.clicked.connect(self.on_click)
-        self.view.lassoed.connect(self.on_lasso)
+        self.view.lined.connect(lambda loop: self.op.sketch is not None and self.op.drawn(loop))
         self.view.hovered.connect(self.on_hover)
-        self.view.can_lasso = True
+        self.view.left_drag = lambda: "turn" if self.m is None or self.tools.active() else "line" if self.op.sketch is not None else "box"
+        self.sel = Choosing(self)
         self.pick = Choice([], fn=self.open)
         self.modes = {m: button(m, lambda m=m: self.set_mode(m), checkable=True) for m in ("Node", "Edge", "Face", "Area")}
         self.modes["Edge"].setToolTip("A whole sharp edge, up to its corners")
@@ -70,9 +73,14 @@ class ModelTab(QWidget):
         self.crease = None
         self.crease_w = Number(30, "°", 1, .5, 90, 1, 1, lambda v: self.set_crease(np.radians(v)))
         self.crease_w.setToolTip("An area ends at edges sharper than this. It is set from the model until you type a value. Shift+click chooses an area")
-        self.behind_b = button("Lasso through", self.flip_behind, "The lasso also takes what is hidden behind the surface", checkable=True)
+        self.behind_b = button("Through", self.flip_behind, "The outline also takes what is hidden behind the surface", checkable=True)
+        self.outline_w = Choice(list(OUTLINES), fn=self.set_outline)
+        self.outline_w.setToolTip("What a drag with the left button draws. The outline can be moved and resized until you press Enter")
+        self.confirm_b = button("Confirm", self.sel.confirm, "Keeps the selection and takes the outline away (Enter). Esc goes back to what was chosen before", primary=True)
+        self.confirm_b.hide()
         bar = row(label("Model", wrap=False), self.pick, label("Select", wrap=False), *self.modes.values(),
-                  button("All", self.select_all), button("None", self.select_none), label("Area up to", wrap=False), self.crease_w, self.behind_b, stretch=True)
+                  button("All", self.select_all), button("None", self.select_none), label("Area up to", wrap=False), self.crease_w,
+                  label("Drag", wrap=False), self.outline_w, self.behind_b, self.confirm_b, stretch=True)
         bar.layout().setContentsMargins(10, 6, 10, 6)
         bar.setObjectName("panel")
         self.pick.setMinimumWidth(180)
@@ -136,11 +144,13 @@ class ModelTab(QWidget):
     def get_state(self):
         return dict(side=self.tabs.index(), model=self.mid, mode=self.mode, nodes=sorted(map(int, self.nodes)), reach=self.reach,
                     faces=sorted(map(int, self.faces)), edges=sorted([int(a), int(b)] for a, b in self.edges),
-                    rigid=self.rigid, even=self.even_mesh, live=self.live, cut=self.cut, stack=self.stack_i, layer=self.layer_i, detail=self.detail,
+                    outline=self.view.shape, rigid=self.rigid, even=self.even_mesh, live=self.live, cut=self.cut, stack=self.stack_i, layer=self.layer_i, detail=self.detail,
                     camera=self.view.camera_state() if self.framed else None)
 
     def set_state(self, s):
-        self.mid, self.mode = s.get("model"), s.get("mode", "Node")
+        self.sel.drop()
+        self.mid, self.mode = s.get("model"), s.get("mode", "Face")
+        self.set_outline(s.get("outline", OUTLINES[0]))
         self.nodes, self.faces = set(s.get("nodes", [])), set(s.get("faces", []))
         self.edges = {tuple(e) for e in s.get("edges", [])}
         self.rigid, self.even_mesh, self.live, self.cut = (s.get(k, False) for k in ("rigid", "even", "live", "cut"))
@@ -190,6 +200,7 @@ class ModelTab(QWidget):
 
     def open(self, mid):
         if mid != self.mid:
+            self.sel.drop()
             self.mid, self.quick, self.crease = mid, None, None
             self.nodes, self.faces, self.edges = set(), set(), set()
             self.stack_i, self.layer_i, self.op.sel, self.op.sketch = 0, None, None, None
@@ -213,7 +224,14 @@ class ModelTab(QWidget):
             self.op.finish(False)
         if self.tools.active():
             self.tools.stop()
-        self.select_none()
+        if self.sel.before is not None:
+            self.sel.cancel()
+        else:
+            self.select_none()
+
+    def set_outline(self, k):
+        self.view.shape = k if k in OUTLINES else OUTLINES[0]
+        self.outline_w.fill(list(OUTLINES), self.view.shape)
 
     def flip_behind(self):
         self.behind = not self.behind
@@ -222,9 +240,9 @@ class ModelTab(QWidget):
     def known(self, name, fn):
         """A figure of the model on show that takes time to find, kept until its surface changes."""
         m, k = self.m, self._known
-        if k.get("V") is not m.V or k.get("F") is not m.F or k.get("stack") is not m.face_stack:
+        if k.get("V") is not m.V or k.get("F") is not m.F or k.get("stack") is not m.face_stack or k.get("tags") is not m.tags:
             same = k.get("V") is m.V and k.get("F") is m.F
-            k = self._known = dict({n: v for n, v in k.items() if n in ("surface", "closed", "sharp")} if same else {}, V=m.V, F=m.F, stack=m.face_stack)
+            k = self._known = dict({n: v for n, v in k.items() if n in ("surface", "closed", "sharp")} if same else {}, V=m.V, F=m.F, stack=m.face_stack, tags=m.tags)
         if name not in k:
             k[name] = fn(m)
         return k[name]
@@ -247,6 +265,7 @@ class ModelTab(QWidget):
             self.selection_changed()
 
     def select_none(self):
+        self.sel.drop()
         self.nodes, self.faces, self.edges = set(), set(), set()
         self.selection_changed()
 
@@ -350,16 +369,11 @@ class ModelTab(QWidget):
             far = ((s.t[h, 0] - eye) * n).sum(1) / (d * n).sum(1)
         return (h < 0) | ~np.isfinite(far) | (far > r - 1e-3 * size)
 
-    def on_lasso(self, loop, mods):
-        """Choose what lies in a loop drawn on the view. Ctrl or Shift adds to the selection."""
+    def within(self, loop):
+        """What lies in an outline on the view: nodes, edges or faces, as the mode says."""
         m = self.m
-        if m is None or self.tools.active():
-            return
-        if self.op.sketch is not None:
-            self.op.drawn(loop)
-            return
 
-        def within(P):
+        def held(P):
             xy, ok = self.view.project(P)
             ok &= (xy >= loop.min(0)).all(1) & (xy <= loop.max(0)).all(1)
             i = np.nonzero(ok)[0]
@@ -367,39 +381,34 @@ class ModelTab(QWidget):
             return i[np.concatenate(hit)] if hit else i
         if self.mode == "Node":
             ids = self.shown_nodes()
-            i = ids[within(m.V[ids])]
-            new = set(map(int, i if self.behind or not len(i) else i[self.seen(m.V[i])]))
-            cur = self.nodes
-        elif self.mode == "Edge":
+            i = ids[held(m.V[ids])]
+            return set(map(int, i if self.behind or not len(i) else i[self.seen(m.V[i])]))
+        if self.mode == "Edge":
             e = self.shown_edges()
-            i = within(m.V[e].mean(1)) if len(e) else np.zeros(0, int)
+            i = held(m.V[e].mean(1)) if len(e) else np.zeros(0, int)
             i = i if self.behind or not len(i) else i[self.seen(m.V[e[i]].mean(1))]
-            new, cur = {tuple(sorted(x)) for x in e[i].tolist()} if len(i) else set(), self.edges
-        else:
-            s = self.get_body()
-            c = s.t.mean(1)
-            i = within(c)
-            if not self.behind and len(i):
-                front = ((c[i] - self.view.eye()) * s.n[i]).sum(1) < 0 if not s.open else np.ones(len(i), bool)
-                i = i[front]
-                i = i[self.seen(c[i])] if len(i) else i
-            if len(i) and self.mode == "Area":
-                lab = self.patch()
-                i = np.nonzero(np.isin(lab, np.unique(lab[i])))[0]
-            new, cur = set(whole_parts(m, i).tolist()) if len(i) else set(), self.faces
-        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
-            new = cur | new
-        self.op.sel = None
-        self.choose(new)
+            return {tuple(sorted(x)) for x in e[i].tolist()} if len(i) else set()
+        s = self.get_body()
+        c = s.t.mean(1)
+        i = held(c)
+        if not self.behind and len(i):
+            front = ((c[i] - self.view.eye()) * s.n[i]).sum(1) < 0 if not s.open else np.ones(len(i), bool)
+            i = i[front]
+            i = i[self.seen(c[i])] if len(i) else i
+        if len(i) and self.mode == "Area":
+            lab = self.patch()
+            i = np.nonzero(np.isin(lab, np.unique(lab[i])))[0]
+        return set(whole_parts(m, i).tolist()) if len(i) else set()
 
-    def choose(self, new):
+    def choose(self, new, final=True):
+        """final: False while an outline is still being pulled, so that only the view follows."""
         if self.mode == "Node":
             self.nodes = new
         elif self.mode == "Edge":
             self.edges = new
         else:
             self.faces = new
-        self.selection_changed()
+        self.selection_changed() if final else self.draw()
 
     def on_hover(self, pt):
         """Show which node or face a click would take."""
@@ -426,6 +435,7 @@ class ModelTab(QWidget):
         if self.op.sketch is not None:
             self.op.click(self.face_at(pt), pt)
             return
+        self.sel.drop()
         area = bool(mods & Qt.KeyboardModifier.ShiftModifier)
         more = area or bool(mods & Qt.KeyboardModifier.ControlModifier)
         if self.mode == "Node":
@@ -596,6 +606,7 @@ class ModelTab(QWidget):
         if self.m.cad and not new.cad and not self.may_lose_solid():
             self.win.message("Nothing was changed")
             return
+        self.sel.drop()                                # whoever acts on a selection is content with it
         self.win.begin(name)
         self.put(new)
         self.quick = None
@@ -609,6 +620,7 @@ class ModelTab(QWidget):
         self.do(name, lambda x: through(x, fn, nodes, faces, edges), clear)
 
     def add_model(self, model, name):
+        self.sel.drop()
         self.op.sel = self.op.sketch = None
         self.win.begin(name)
         self.p.models.append(model)
@@ -687,8 +699,17 @@ class ModelTab(QWidget):
         self.show_plane = None
         if q.clickedButton() in bs:
             side = flip if q.clickedButton() is bs[0] else -flip
-            self.do("Make symmetrical", lambda x: mirror_half(replace(x, mirror=plane), side))
+            self.mirror_to(side, plane)
         self.draw()
+
+    def mirror_to(self, side, plane=None):
+        """Copy one half to the other, and say what that did to the volume."""
+        old = self.m
+        self.edit("Make symmetrical", lambda x, *_: mirror_half(x if plane is None else replace(x, mirror=plane), side))
+        a, b = old.mesh(), self.m.mesh()
+        if self.m is not old and a.is_watertight and b.is_watertight:
+            d = b.volume / a.volume - 1
+            self.win.message("The halves match. " + (f"The volume changed by {100 * d:+.2g}%, because the halves differed" if abs(d) > 1e-5 else "The volume stayed the same"))
 
     def new_dialog(self):
         d = QDialog(self)
@@ -773,35 +794,28 @@ class ModelTab(QWidget):
                 self.follow(at)
                 self.draw()
 
-            def setlock(on):
-                def f(x):
-                    a = x.locked.copy()
-                    a[np.intersect1d(both_nodes(x, sel), x.corners) if x.cad else both_nodes(x, sel)] = on
-                    return replace(x, locked=a)
-                self.do("Lock nodes" if on else "Unlock nodes", f, False)
             P.add(check("Bend without stretching", self.rigid, lambda on: setattr(self, "rigid", on),
                         "Parts within reach turn as a whole and keep their lengths, as far as they can"))
-            P.add(row(button("Move", move), button("Lock", lambda: setlock(True), "L"), button("Unlock", lambda: setlock(False), "L")))
+            P.add(row(button("Move", move), button("Lock", lambda: self.lock_nodes(True), "L"), button("Unlock", lambda: self.lock_nodes(False), "L")))
             if not m.cad:
-                mg = button("Merge nodes", lambda: self.edit("Merge nodes", lambda x, s, *_: merge_nodes(x, s), nodes=sel), "Join the selected nodes into one")
+                mg = button("Merge nodes", self.sel.merge_nodes, "Join the selected nodes into one")
                 mg.setEnabled(len(sel) > 1)
                 P.add(mg)
             if closed and self.mode in ("Node", "Edge"):
                 rr = Number(m.size() * .02, "mm", 1000, 1e-3, 1e6, 3)
-                e, c = np.array(sorted(self.edges), int).reshape(-1, 2), sel if self.mode == "Node" else []
                 P.add(row(button("Round edge" if self.mode == "Edge" else "Round corner",
-                                 lambda: self.edit("Round edges", lambda x, n, _, k: round_some(x, k, n, rr.value() / 1000), nodes=c, edges=e),
+                                 lambda: self.sel.round(rr.value() / 1000),
                                  "Gives only the selection this radius. Inside edges are filled"), rr))
             if self.faces:
-                self.kinds(P)
+                self.sel.kind_field(P)
                 h = Number(m.size() * .1, "mm", 1000, -1e6, 1e6, 3)
-                f = sorted(self.faces)
                 P.field("Distance", h)
-                P.add(row(button("Extrude", lambda: self.edit("Extrude", lambda x, n, q, _: extrude(x, q, h.value() / 1000), faces=f)),
+                P.add(row(button("Extrude", lambda: self.sel.extrude(h.value() / 1000)),
                           button("Delete faces", self.delete)))
         else:
-            P.add(label("Click in the view, or drag a loop around things with the left button. Ctrl+click adds one, and Shift+click adds its whole smooth area. "
-                        "Drag a selected node to bend the surface.", "muted"))
+            P.add(label("Click in the view, or drag an outline with the left button and press Enter. Ctrl+click adds one, and Shift+click adds its whole smooth area. "
+                        "Drag with the right button to turn the view. Right-click for what can be done with the selection. Drag a selected node to bend the surface.", "muted"))
+        self.sel.build(P)
         self.tools.build(P)
         self.op.build(P)
         P.head("Whole model")
@@ -843,7 +857,7 @@ class ModelTab(QWidget):
                     "A quick figure while you drag, then a full calculation"))
         fix = [] if m.cad and closed else [button("Repair", lambda: self.edit("Repair", lambda x, *_: repair(x)), "Close holes and turn faces the right way")]
         P.add(row(*fix, button("Remove model", self.remove_model)))
-        self.lock_toggle = (lambda: None) if not len(sel) else (lambda: setlock(lock < len(sel)))
+        self.lock_toggle = (lambda: None) if not len(sel) else (lambda: self.lock_nodes(lock < len(sel)))
 
     def symmetry(self, P):
         """The mirror plane: on or off, where it is, and making one half match the other."""
@@ -852,7 +866,7 @@ class ModelTab(QWidget):
 
         def put(plane):
             try:
-                new = through(self.m, lambda b, *_: replace(b, mirror=plane))
+                new = through(self.m, lambda b, *_: split_at_mirror(replace(b, mirror=plane)))
             except ValueError as e:
                 self.win.message(str(e), "error")
                 self.later()
@@ -862,8 +876,17 @@ class ModelTab(QWidget):
             self.later()
 
         def switch(on):
-            p, u = find_symmetry(m) if on else (None, 0)
-            put(None if not on else p if u <= .05 else (0.0, 1.0, 0.0, float(mid[1])))
+            find() if on else put(None)
+
+        def find():
+            p, u = find_symmetry(m)
+            if p is None:
+                self.win.message("No mirror plane was found", "warn")
+                self.later()
+                return
+            put(p)
+            self.win.message(f"The halves differ by up to {100 * u:.2g}% of half the width" + (
+                ". Copy one half to make them match, or every edit may move the other side a little" if u > 1e-4 else ", so they match"), "warn" if u > .05 else None)
         P.add(check("Symmetrical: edit both sides together", m.mirror is not None, switch, "An edit on one side of the plane is made on the other side too"))
         if m.mirror is None:
             return
@@ -871,23 +894,20 @@ class ModelTab(QWidget):
         now = next((k for k, v in ways.items() if np.allclose(v, m.mirror[:3])), None)
         P.field("Mirror plane", Choice([(k, k) for k in ways] + ([] if now else [("Slanted", None)]), now,
                                        lambda k: put((*ways[k], float(mid @ ways[k]))) if k else None))
+        P.add(button("Find the middle", find, "Looks for the plane that most of the surface mirrors across. Faces that cross it are cut there, which keeps the shape and the volume"))
         P.field("Plane at", Number(m.mirror[3], "mm", 1000, -1e7, 1e7, 3, fn=lambda v: put((*m.mirror[:3], v))))
         a, b = {"Left and right": ("left", "right"), "Front and back": ("front", "back"), "Top and bottom": ("top", "bottom")}.get(now, ("first", "second"))
-        P.add(row(*(button(f"Copy {k} half", lambda q=q: self.edit("Make symmetrical", lambda x, *_: mirror_half(x, q)),
+        P.add(row(*(button(f"Copy {k} half", lambda q=q: self.mirror_to(q),
                            f"Make the other half an exact mirror image of the {k} one") for k, q in ((a, 1), (b, -1)))))
 
-    def kinds(self, P):
-        """What the chosen faces are."""
-        m, f = self.m, np.array(sorted(self.faces))
-        now = {m.stacks[i].part for i in np.unique(m.face_stack[f])}
+    def lock_nodes(self, on):
+        sel = self.picked_nodes()
 
-        def put(part):
-            if part is not None:
-                self.do(f"Mark as {part.lower()}", lambda x: openings.mark(x, f, part), False)
-        P.field("These faces are", Choice([(k, k) for k in PARTS] + ([("Several kinds", None)] if len(now) > 1 else []), now.pop() if len(now) == 1 else None,
-                                          lambda v: QTimer.singleShot(0, lambda: put(v)))).setToolTip(
-            "Window: starts as 5 mm of window glass, set in the Layers tab. Intake: echoes like an engine face. "
-            "Intake and exhaust also count as an engine in the wind tunnel. No motor has to be modelled")
+        def f(x):
+            a = x.locked.copy()
+            a[np.intersect1d(both_nodes(x, sel), x.corners) if x.cad else both_nodes(x, sel)] = on
+            return replace(x, locked=a)
+        self.do("Lock nodes" if on else "Unlock nodes", f, False)
 
     def toggle_lock(self):
         if self.tabs.index() == 0 and self.m is not None and len(self.picked_nodes()):
@@ -895,8 +915,7 @@ class ModelTab(QWidget):
 
     def delete(self):
         if self.tabs.index() == 0 and self.faces:
-            f = sorted(self.faces)
-            self.edit("Delete faces", lambda x, n, q, _: delete_faces(x, q), faces=f)
+            self.sel.delete()
 
     def remove_model(self):
         used = [i.name for i in self.p.items if i.model == self.mid]
@@ -1149,18 +1168,32 @@ class ModelTab(QWidget):
         l, lib, f = self.s.layers[self.layer_i], self.p.mats(), self.freq()
         sheet = l.sheet_ohm is not None
         P.field("Kind", Choice([("Solid layer", False), ("Thin resistive sheet", True)], sheet,
-                               lambda v: self.put_layer("Change layer", True, sheet_ohm=377.0 if v else None, thickness=0.0 if v else 1e-3)))
+                               lambda v: self.put_layer("Change layer", True, sheet_ohm=377.0 if v else None, thickness=0.0 if v else 1e-3,
+                                                        material="Nylon" if l.material in films() else l.material)))
+
+        def film(k, i=0):
+            self.put_layer("Change material", True, material=k, thickness=0.0, sheet_ohm=films()[k][i]["ohm"], sheet_react=0.0, pattern="flat", sculpt=None)
         if sheet:
+            made = films().get(l.material)
+            P.field("Film", Choice([("Own resistance", None)] + [(k, k) for k in films()], l.material if made else None,
+                                   lambda k: film(k) if k else self.put_layer("Change sheet", True, material=AIR)))
+            if made:
+                now = next((i for i, x in enumerate(made) if abs(x["ohm"] - l.sheet_ohm) < 1e-6), None)
+                P.field("Measured film", Choice([(f"{x['ohm']:g} Ω, {x['nm']:g} nm", i) for i, x in enumerate(made)] + ([] if now is not None else [("Own resistance", None)]),
+                                                now, lambda i: film(l.material, i) if i is not None else None))
+                P.add(label(f"{made[now]['made']}. Source: {made[now]['source']} ({made[now]['status']}). " if now is not None else "Typed by you. ", "muted"))
+                P.add(label("Films differ with how they were made, and a film conducts worse than solid gold. No figure for an aircraft canopy was found. "
+                            "If you know the resistance of yours, type it below.", "muted"))
             P.field("Resistance", Number(l.sheet_ohm, "Ω per square", 1, .01, 1e6, 2, fn=lambda v: self.put_layer("Change sheet", sheet_ohm=v)))
             P.field("Reactance", Number(l.sheet_react, "Ω per square", 1, -1e6, 1e6, 2, fn=lambda v: self.put_layer("Change sheet", sheet_react=v)))
             P.add(label("A sheet is far thinner than the wavelength, such as resistive film or graphene. It has no relief of its own.", "muted"))
             return
-        names = sorted(k for k in lib if k != PEC) + [PEC]
+        names = sorted([k for k in lib if k != PEC] + [k for k in films() if k not in lib]) + [PEC]
         wet = under_water(self.p, self.mid)
         outside = self.layer_i == max((i for i, x in enumerate(self.s.layers) if not x.sheet_ohm), default=-1)
         if wet and outside:
-            names = [k for k in names if lib[k].water == "waterproof" or k == l.material]
-        P.field("Material", Choice(names, l.material, lambda v: self.put_layer("Change material", True, material=v)))
+            names = [k for k in names if k in films() or lib[k].water == "waterproof" or k == l.material]
+        P.field("Material", Choice(names, l.material, lambda v: film(v) if v in films() else self.put_layer("Change material", True, material=v)))
         if wet and outside:
             P.add(label(f"{wet} is under water, so only waterproof materials are offered for this outer layer.", "muted"))
         P.field("Thickness", Number(l.thickness, "mm", 1000, 1e-5, 1e5, 4, fn=lambda v: self.put_layer("Change thickness", True, thickness=v)))
@@ -1478,16 +1511,13 @@ class ModelTab(QWidget):
         n, every = (len(np.unique(m.part[on])), len(np.unique(m.part))) if m.cad else (int(on.sum()), len(m.F))
         P.add(label(f"This stack covers {n:,} of {every:,} faces.", "muted"))
 
-        def put_on(faces):
-            fs = m.face_stack.copy()
-            fs[both_faces(m, faces)] = self.stack_i
-            self.win.begin("Apply stack")
-            self.put(replace(self.m, face_stack=fs))
-            self.later()
         k = (len(np.unique(m.part[sorted(self.faces)])) if self.faces else 0) if m.cad else len(self.faces)
-        a = button(f"Apply to selection ({k:,} face{'' if k == 1 else 's'})", lambda: put_on(sorted(self.faces)))
+        a = button(f"Apply to selection ({k:,} face{'' if k == 1 else 's'})", lambda: self.put_on(sorted(self.faces), self.stack_i))
         a.setEnabled(bool(self.faces))
-        P.add(a, button("Apply to whole model", lambda: put_on(np.arange(len(m.F)))))
+        P.add(a)
+        if s.part == "Body" and not s.special():
+            P.add(button("Apply to whole body", lambda: self.put_on(parts.body_faces(m), self.stack_i),
+                         "Windows, intakes and exhausts keep theirs, and so do control surfaces and covers that were given their own"))
         mats = [PEC, AIR] + sorted(k for k in self.p.mats() if k not in (PEC, AIR))
         P.field("Body behind it", Choice([("Metal", PEC), ("Nothing: thin sheet", AIR)] + [(k, k) for k in mats[2:]], s.base,
                                          lambda v: (self.put_stack(replace(self.s, base=v), "Change body"), self.later())))
@@ -1499,6 +1529,13 @@ class ModelTab(QWidget):
             P.add(check("Fade relief at sharp edges and seams", s.fade,
                         lambda v: (self.put_stack(replace(self.s, fade=v), "Change fading"), self.later())))
             P.add(button("Find best directions", self.align, "Try several directions on each area and keep the lowest average RCS"))
+
+    def put_on(self, faces, i):
+        """Give faces a stack. A stack for windows or engines also says what the faces are."""
+        faces = both_faces(self.m, faces)
+        self.win.begin("Apply stack")
+        self.put(parts.lay(self.m, faces, i))
+        self.later()
 
     def align(self):
         q = self.p.snapshot()
@@ -1517,6 +1554,7 @@ class ModelTab(QWidget):
     # ------------------------------------------------------------ drawing
     def draw(self):
         v, m = self.view, self.m
+        self.sel.check()
         v.remove("n_", "e_sel", "e_plane", "s_", "x_", "h_", "m_plane", "l_")
         self.hot_at = None
         if m is None:
@@ -1533,8 +1571,8 @@ class ModelTab(QWidget):
         layers = self.tabs.index() == 1
         v.corner_text("tl", (self.quick or "") if not layers else "")
         tex = [i for i in np.unique(m.face_stack) if m.stacks[i].textured()] if layers else []
-        base = (m.V, m.F, m.face_stack, m.face_dir, layers, theme.name(), [(s.part, s.tile, s.direction) for s in m.stacks], bool(self.faces) and bool(tex), trial is not None)
-        if tex or self._base is None or any(a is not b for a, b in zip(base[:4], self._base[:4])) or base[4:] != self._base[4:]:
+        base = (m.V, m.F, m.face_stack, m.face_dir, m.tags, [k["part"] for k in m.marks], layers, theme.name(), [(s.part, s.tile, s.direction) for s in m.stacks], bool(self.faces) and bool(tex), trial is not None)
+        if tex or self._base is None or any(a is not b for a, b in zip(base[:5], self._base[:5])) or base[5:] != self._base[5:]:
             self.draw_base(m, layers, tex, trial is not None)
             self._base = base
         if self.tools.active():                        # nothing can be chosen while a preview is open
@@ -1582,9 +1620,10 @@ class ModelTab(QWidget):
         if layers:
             col = np.array([theme.rgb(theme.SERIES[i % len(theme.SERIES)]) for i in range(len(m.stacks))])[m.face_stack]
         else:
-            tint = dict(Window=.45 * np.array(theme.rgb("mesh")) + .55 * np.array(theme.rgb("s1")), Intake=.45 * np.array(theme.rgb("mesh")) + .55 * np.array(theme.rgb("s3")),
-                        Exhaust=.45 * np.array(theme.rgb("mesh")) + .55 * np.array(theme.rgb("s2")))
-            col = np.array([tint.get(s.part, theme.rgb("mesh")) for s in m.stacks])[m.face_stack]
+            plain = np.array(theme.rgb("mesh"))
+            col, part = np.tile(plain, (len(m.F), 1)), parts.part_of(m)
+            for k, (key, _) in PART_COLOURS.items():
+                col[part == k] = .45 * plain + .55 * np.array(theme.rgb(key))
         if m.cad:                                      # no triangles show: shade round faces smoothly
             n = round_normals(m, n, a)
             col = np.repeat(col, 3, 0)
@@ -1623,6 +1662,9 @@ class ModelTab(QWidget):
         v.mesh("x_sel", m.V, F, "pick", opacity=.6, light=False, over=True)
         e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
         _, i, c = np.unique(np.sort(e, 1), axis=0, return_index=True, return_counts=True)
+        twin = self.sel.twin(f)
+        if len(twin):
+            v.mesh("x_twin", m.V, m.F[twin], "pick", opacity=.25, light=False, over=True)
         if (c == 1).any():
             v.lines("x_edge", m.V, e[i[c == 1]], "pick", 3, front="near")
         if len(f) <= 200 and not m.cad:
@@ -1652,12 +1694,13 @@ class ModelTab(QWidget):
                 v.lines(f"l_side{i}", np.array([mid + up, at]), [[0, 1]], "accent", 2)
                 v.label(f"l_side{i}_t", at, name, "text", 15)
         names = {}
-        for i, st in enumerate(m.stacks):
-            on = m.face_stack == i
-            if st.part != "Body" and on.any():
-                names[st.part] = 1
-                v.label(f"l_mark{i}", m.V[m.F[on]].mean((0, 1)), st.name, "text", 12)
-        v.corner_text("bl", ", ".join(f"{n}: {w}" for n, w in (("Window", "blue"), ("Intake", "green"), ("Exhaust", "orange")) if n in names))
+        for i, _, ps in surfaces.marked(m):
+            for j, p in enumerate(ps):
+                v.lines(f"l_hinge{i}_{j}", p.line(), [[0, 1]], "s4", 4, front=True)
+        for i, (part, name, on, _) in enumerate(parts.kinds(m)[:-1]):
+            names[part] = 1
+            v.label(f"l_mark{i}", m.V[m.F[on]].mean((0, 1)), name, "text", 12)
+        v.corner_text("bl", ", ".join(f"{n}: {w}" for n, (_, w) in PART_COLOURS.items() if n in names))
 
     def draw_plane(self):
         """The mirror plane, a little larger than the model."""

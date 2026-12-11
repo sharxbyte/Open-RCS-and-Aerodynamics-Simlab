@@ -117,7 +117,9 @@ Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
 - SOLIDS: the CAD shape (OCP, OpenCascade) is the model. Triangles are remade from it for drawing and calculation, and are not saved. Built-in shapes are solids too.
 - SOLIDS STAY SOLID through moving flat faces, rounding, extruding, deleting faces, joining, scaling and mirroring. Anything else turns them into a mesh, after a question.
 - SYMMETRY: one mirror plane per model. Drawn shapes start with it on (y = 0). Edits are repeated on the other side.
-- SYMMETRY TEST ON IMPORT: try the principal planes, settle the plane on the middle line of the outline, then compare the outlines of the two halves. Uneven share = largest gap / half the size across the plane. 5% or less: ask. The 5% is the user's; this way of measuring it is ours.
+- FINDING THE MIDDLE: for the three axes and the principal directions, try rows of nodes near the centre of area, the midpoints between two such rows, the middle of the outline, and the centre of area. Score each by how far the 80% of reflected points that fit best lie from the surface, so one long wing or mast does not count. Without a row of nodes there, refine the place by a search. Where no plane fits within 0.5%, a plane on a row of nodes (a spine) wins over a slanted one that fits up to 3 times better. Our method.
+- CUT AT THE MIDDLE: faces that cross the mirror plane are cut along it before a half is copied. Both pieces stay, so the volume stays.
+- SYMMETRY TEST ON IMPORT: compare the outlines of the two halves about that plane. Uneven share = largest gap / half the size across the plane. 5% or less: ask. The 5% is the user's; this way of measuring it is ours.
 - MIRRORING: cut at the plane, keep the chosen half, reflect it, join. A CAD solid stays a solid.
 - ROUNDING, CAD: exact fillets. ROUNDING, MESH: a prism with a circular side is cut away along each edge; corners take the shape a ball leaves.
 - BEND WITHOUT STRETCHING: as-rigid-as-possible (Sorkine and Alexa 2007). Locked nodes and nodes outside the reach are fixed.
@@ -180,7 +182,9 @@ Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
 - INTAKE RULE (changed December 2026): an intake may be covered or uncovered. Never refuse to calculate an uncovered one.
 - UNCOVERED INTAKE: open metal duct with an engine face at its end. Bounces are followed inside. Default depth 4 x width is an assumption, not sourced.
 - ENGINE FACE: flat plate 4 pi A^2 / lambda^2, less 15 dB. The 15 dB is from one X-band measurement (8.9 GHz) seen only as a search extract. Adjustable.
-- MARKED FACES: the kind of a face (window, intake, exhaust) is kept by its stack, so it survives every edit. A marked intake echoes like the engine face above, with no duct. A marked exhaust is bare metal until it gets layers.
+- GROUPS AND MARKS: every face has two tags, its innermost group and its mark (control surface or intake cover). Edits pass them on as they pass on the stack, and no tool joins faces across a border between them. Groups mean nothing to a calculation.
+- ONE FLAT FACE: the plane through the area-weighted centre of a patch, along the sum of its area vectors. Refused when that sum is under 20% of the area. The patch's nodes are dropped onto it. Flat neighbours whose rim moved are filled again, and small neighbours that would turn over are taken in.
+- MARKED FACES: the kind of a face (window, intake, exhaust) is kept by its stack, so it survives every edit. Control surfaces and intake covers are marks over the stack the faces have, so they follow the body. A marked intake echoes like the engine face above, with no duct. A marked exhaust is bare metal until it gets layers.
 - ENGINE ASSUMED: an intake and an exhaust, cut or marked, count as an engine in the wind tunnel. The open area of a marked patch is the size of the sum of its faces' area vectors, and its direction is the direction of that sum. The range ignores thrust: objects follow their paths.
 - CHECK, UNCOVERED: a round intake of 60 cm radius is within 6 dB of the published engine figures from 2 to 10 GHz (data/aircraft/intake_echoes.csv).
 - CHECK, BOX RECESS: compared with the waveguide modes of the recess, worked out separately. Rays read up to about 3 dB high, because they leave out how waves spread at the mouth.
@@ -332,7 +336,9 @@ What good agreement looks like: seven programs gave the NACA 0012 at Mach 0.15 w
 
 ## Control surfaces and flight control: design decisions
 Planned, not built. ROADMAP.md, sections 6 and 11.
-- SHAPE STAYS FIXED: a control surface is an outline on the model with a hinge and a largest angle. Calculations turn its faces about the hinge. The saved model never changes.
+- SHAPE STAYS FIXED: a control surface is a set of marked faces with a hinge and a largest angle. Calculations turn it about the hinge. The saved model never changes.
+- HINGE: a straight line fitted to the front edge of the marked faces, through the middle of the thickness there. The surface reaches through the whole thickness, even when only one side is marked, and its ends run along the flight direction. Left and right are separate pieces.
+- TURNED SHAPE: the piece behind the hinge is cut out, turned and joined again, which leaves a step at its ends and a wedge at the hinge. The detailed airflow and the echo use this. New faces take the layers of the nearest old ones. The quick method only turns the directions of the faces.
 - ORDER OF USE: turned jets, then uneven thrust, then control surfaces. Each stage takes what the one before could not supply (daisy chain). The F-35 uses a related method, the cascaded generalized inverse (Cook and Gregory 2021).
 - HOW TO SOLVE ONE STAGE: least squares with limits on each port and on the total air flow. flight.hover already does this for one direction per port.
 - TOTAL AIR FLOW: the sum over all ports is at most the intake flow of thrust.balance. Each port is at most its choked flow.

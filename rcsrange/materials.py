@@ -119,7 +119,7 @@ _WATER = [("cardboard", "Cardboard"), ("tile rubber", "Silicone and other rubber
           ("black iron oxide", "Black iron oxide (magnetite)"), ("carbon fibre", "Carbon fibre composite"),
           ("nanotube", "Carbon nanotubes in epoxy"), ("silicon carbide", "Silicon carbide fibre composite"),
           ("honeycomb", "Aramid honeycomb"), ("laminate", "Radome laminates"), ("resin", "Epoxy and polyester resin"),
-          ("gold", "Gold"), ("copper", "Copper"), ("titanium alloy", "Titanium alloy"), ("nickel alloy", "Nickel alloys"),
+          ("gold", "Gold, solid"), ("copper", "Copper"), ("titanium alloy", "Titanium alloy"), ("nickel alloy", "Nickel alloys"),
           ("ceramic tile", "Ceramic tile"), ("glazed tile", "Ceramic tile"), ("window glass", "Glass"),
           ("borosilicate", "Glass, borosilicate"), ("pvb", "PVB interlayer"), ("glass", "Glass"),
           ("concrete", "Concrete"), ("alumina", "Ceramic, alumina"), ("silicon nitride", "Ceramic, silicon nitride"),
@@ -202,6 +202,22 @@ def library() -> dict[str, Material]:
                 m.water = water.get(row, "not rated")
                 break
     return lib
+
+
+RENAMED = {"Gold": "Gold, solid"}              # library names in older projects
+
+
+@lru_cache(maxsize=1)
+def films() -> dict[str, list[dict]]:
+    """Films far thinner than a wavelength, such as the gold on a window: name -> [dict(ohm, nm, made, source, status)], the usual one first.
+
+    They are used as a sheet with a resistance per square, never as a slab of the solid metal, which conducts better.
+    """
+    out = {}
+    for r in _rows("materials/films.csv"):
+        out.setdefault(r["material"], []).append(dict(ohm=float(r["ohm_per_square"]), nm=float(r["thickness_nm"]), made=r["made"],
+                                                      source=f'{r["source"]}, {r["location"]}', status=r["status"]))
+    return out
 
 
 def emissivity(name: str):

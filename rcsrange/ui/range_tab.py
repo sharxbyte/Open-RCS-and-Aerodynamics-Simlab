@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import air, defence, simulate
@@ -79,6 +79,7 @@ class RangeTab(QWidget):
         self.view.max_dist = 3e6
         self.view.grab_mouse = self.mouse
         self.view.clicked.connect(self.on_click)
+        self.view.asked.connect(self.ask)
         self.view.moved.connect(self.on_camera)
         self.ground_timer = QTimer(self, singleShot=True, interval=120)
         self.ground_timer.timeout.connect(self.draw_ground)
@@ -961,6 +962,26 @@ class RangeTab(QWidget):
         if self.tabs.index() == 0:
             return
         self.select(i)
+
+    def ask(self, pt):
+        if not self.brush and not self.adding:
+            self.menu().popup(self.view.mapToGlobal(pt.toPoint()))
+
+    def menu(self):
+        """What can be done with the chosen item. Only what applies is in it."""
+        M, it = QMenu(self), self.p.item(self.sel)
+        later = lambda fn: lambda *_: QTimer.singleShot(0, fn)
+        if it and self.tabs.index() == 1:
+            M.addAction(f"Selected: {it.name}").setEnabled(False)
+            M.addAction("Zoom to it\tF", later(self.frame))
+            if self.p.model(it.model):
+                M.addAction("Open its model", later(lambda: (self.win.model_tab.open(it.model), self.win.show_tab(1))))
+            M.addAction("Choose nothing", later(lambda: self.select(None)))
+            M.addSeparator()
+            M.addAction("Remove it\tDel", later(self.delete))
+            M.addSeparator()
+        M.addAction("Show the whole range\tHome", later(self.home))
+        return M
 
     def item_at(self, pt):
         if not self.p.items:

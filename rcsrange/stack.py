@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .const import C0, ETA0
-from .materials import AIR, PEC, Material, library
+from .materials import AIR, PEC, Material, films, library
 
 
 @dataclass
@@ -46,10 +46,11 @@ class Layer:
         return self.textured() and self.pattern == "rough"
 
     def label(self):
-        return f"Resistive sheet, {self.sheet_ohm:g} ohm" if self.sheet_ohm else self.material
+        return f"{self.material if self.material in films() else 'Resistive sheet'}, {self.sheet_ohm:g} ohm" if self.sheet_ohm else self.material
 
 
-PARTS = ("Body", "Window", "Intake", "Exhaust")
+PARTS = ("Body", "Window", "Intake", "Exhaust", "Control surface", "Intake cover")
+MARKED = PARTS[4:]                     # these keep the stack they are on, so they follow the body until they get another, see parts.py
 
 
 @dataclass

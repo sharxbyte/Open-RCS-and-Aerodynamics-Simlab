@@ -186,6 +186,7 @@ Mitzner's 1974 report AFAL-TR-73-296 is often cited, but its cover limits distri
 
 **Metals**
 - Matula (1979), resistivity of copper, gold, palladium and silver. [doi](https://doi.org/10.1063/1.555614)
+- Lemasters et al. (2019), gold films 3 to 6 nm thick, with resistance per square. [doi](https://doi.org/10.1021/acsphotonics.9b00907), [open copy](https://par.nsf.gov/servlets/purl/10230835)
 - Desai et al. (1984), resistivity of [aluminium and manganese](https://doi.org/10.1063/1.555725) and of [selected elements](https://doi.org/10.1063/1.555723)
 - Ordal et al. (1983, 1985), metals in the infrared. [1983](https://doi.org/10.1364/AO.22.001099), [1985](https://doi.org/10.1364/AO.24.004493)
 - Rakić et al. (1998), optical properties of metallic films. [doi](https://doi.org/10.1364/AO.37.005271)

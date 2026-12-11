@@ -242,7 +242,7 @@ def _remake(m, shape):
     if m.locked.any():
         d, j = cKDTree(q["V"]).query(m.V[m.locked])
         locked[j[d < 1e-6 * m.size()]] = True
-    return replace(m, recipe=None, locked=locked, face_stack=m.face_stack[i], face_dir=m.face_dir[i], opens=m.opens[i], **q)
+    return replace(m, recipe=None, locked=locked, opens=m.opens[i], **m.of(i), **q)
 
 
 def _split(m, f, P, lo, hi):
@@ -324,7 +324,7 @@ def _renew(m, V, F, opens, src):
     idx, lock = np.full(len(V), -1), np.zeros(len(V), bool)
     idx[used] = np.arange(len(used))
     lock[:len(m.locked)] = m.locked
-    return replace(m, V=V[used], F=idx[F], locked=lock[used], face_stack=m.face_stack[src], face_dir=m.face_dir[src], opens=opens, recipe=None)
+    return replace(m, V=V[used], F=idx[F], locked=lock[used], opens=opens, recipe=None, **m.of(src))
 
 
 def _dig(m, f, P, lo, hi, d, code, role):
@@ -467,7 +467,7 @@ def build(bare: Model, features):
                 stacks[j] = replace(stacks[j], base=s.base)
             fs[(out.opens // 16 == i) & (out.opens % 8 == ROLES.index(role)) & (out.opens >= 0)] = j
         done.append({**f, "stacks": use})
-    return replace(out, face_stack=fs, stacks=stacks, features=done, bare=bare)
+    return replace(out, face_stack=fs, stacks=stacks, features=done, bare=bare, tags=np.where(out.opens[:, None] >= 0, -1, out.tags))
 
 
 def body_of(m: Model):
@@ -478,21 +478,22 @@ def body_of(m: Model):
         return m
     i = nearest(m, b, m.opens < 0)
     if b.cad:                                          # one stack per real face
+        kind = m.kinds()
         for p in np.unique(b.part):
             on = np.nonzero(b.part == p)[0]
-            i[on] = i[on][m.face_stack[i[on]] == np.bincount(m.face_stack[i[on]]).argmax()][0]
+            i[on] = i[on][kind[i[on]] == np.bincount(kind[i[on]]).argmax()][0]
     locked = np.zeros(len(b.V), bool)
     if m.locked.any():
         d, j = cKDTree(b.V).query(m.V[m.locked])
         locked[j[d < 1e-6 * m.size()]] = True
-    return replace(b, face_stack=m.face_stack[i], face_dir=m.face_dir[i], locked=locked, stacks=list(m.stacks), mirror=m.mirror, name=m.name, air=m.air)
+    return replace(b, **m.of(i), locked=locked, stacks=list(m.stacks), groups=m.groups, marks=m.marks, mirror=m.mirror, name=m.name, air=m.air)
 
 
 def outside(m: Model):
     """The body as the wind meets it: without its openings, and without parts that sit inside a closed shell."""
     b = body_of(m) if m.features else m
     e = enclosed(b)
-    return b.edited(F=b.F[~e], face_stack=b.face_stack[~e], face_dir=b.face_dir[~e]) if e.any() else b
+    return b.edited(F=b.F[~e], **b.of(~e)) if e.any() else b
 
 
 def painted(m: Model):
@@ -574,45 +575,19 @@ def turned(m: Model, R):
     return build(turned_body(body_of(m), R), fs)
 
 
-# ---------------------------------------------------------------- faces that were said to be something
-
-def mark(m: Model, faces, part):
-    """Say what chosen faces are. Each window, intake and exhaust gets a stack of its own, so its layers can be set."""
-    faces = both_faces(m, faces)
-    if not len(faces):
-        raise ValueError("Choose the faces first")
-    if (m.opens[faces] >= 0).any():
-        raise ValueError(MINE)
-    stacks, fs = list(m.stacks), m.face_stack.copy()
-    plain = np.array([s.part == part and not (part == "Body" and s.special()) for s in stacks])
-    here = fs[faces]
-    if part == "Body":
-        use = np.bincount(fs[m.opens < 0], minlength=len(stacks)) * plain                   # what covers most of the body
-        j = int(use.argmax()) if use.any() else int(plain.argmax()) if plain.any() else None
-    else:
-        j = int(here[plain[here]][0]) if plain[here].any() else None                          # chosen together with one that is there
-    if j is None:
-        names, i = {s.name for s in stacks}, 1
-        while (name := part if i == 1 else f"{part} {i}") in names:
-            i += 1
-        stacks.append({"Window": Stack(name, PEC, [Layer("Window glass (annealed, 2.22 mm)", 5e-3)], part=part),
-                       "Intake": Stack(name, fixed_db=ENGINE_DB, part=part)}.get(part, Stack(name if part != "Body" else "Bare metal", part=part)))
-        j = len(stacks) - 1
-    fs[faces] = j
-    keep = [i for i, s in enumerate(stacks) if s.part == "Body" or (fs == i).any()]                      # marks nobody uses go
-    to = np.full(len(stacks), 0)
-    to[keep] = np.arange(len(keep))
-    feats = [{**f, "stacks": {k: int(to[v]) for k, v in f["stacks"].items()}} for f in painted(m)]
-    return replace(m, face_stack=to[fs], stacks=[stacks[i] for i in keep], features=feats)
-
+# ---------------------------------------------------------------- faces that were said to be something, see parts.py
 
 def marked(m: Model):
-    """The marked intakes and exhausts as openings: one for every patch of faces that hang together."""
-    out = []
-    for i, s in enumerate(m.stacks):
-        if s.part not in ("Intake", "Exhaust"):
-            continue
-        F = m.F[m.face_stack == i]
+    """The marked intakes and exhausts as openings: one for every patch of faces that hang together.
+
+    Covers count as intakes only where the model has no other intake, because air comes in through them then."""
+    out, free = [], m.tags[:, 1] < 0
+    rows = [(s.part, s.name, (m.face_stack == i) & free, ("stack", i), s) for i, s in enumerate(m.stacks) if s.part in ("Intake", "Exhaust")]
+    if not any(f["kind"] == "Intake" for f in m.features) and not any(on.any() for p, _, on, _, _ in rows if p == "Intake"):
+        rows += [("Intake", k["name"], m.tags[:, 1] == i, ("mark", i), k) for i, k in enumerate(m.marks) if k["part"] == "Intake cover"]
+    for part, name, on, at, s in rows:
+        get = s.get if isinstance(s, dict) else lambda k, s=s: getattr(s, k)
+        F = m.F[on]
         if not len(F):
             continue
         lab = pieces(Model(0, "", m.V, F))
@@ -624,9 +599,9 @@ def marked(m: Model):
             if size <= 0:
                 continue
             n = w.sum(0) / size
-            out.append({**new_feature("Intake" if s.part == "Intake" else "Thrust port", np.average(t.mean(1), axis=0, weights=a), n, "Circle", 2 * np.sqrt(size / np.pi)),
-                        "name": s.name + (f", part {k + 1}" if len(ids) > 1 else ""), "both": False, "area": size, "stack": i,
-                        **({"jet": s.jet} if s.jet else {}), **({"recovery": s.recovery} if s.recovery is not None else {})})
+            out.append({**new_feature("Intake" if part == "Intake" else "Thrust port", np.average(t.mean(1), axis=0, weights=a), n, "Circle", 2 * np.sqrt(size / np.pi)),
+                        "name": name + (f", part {k + 1}" if len(ids) > 1 else ""), "both": False, "area": size, "at_list": at, "of": name,
+                        **({"jet": get("jet")} if get("jet") else {}), **({"recovery": get("recovery")} if get("recovery") is not None else {})})
     return out
 
 
@@ -695,7 +670,7 @@ def behind(m: Model):
 def notes(m: Model):
     """Assumptions the openings add to a result."""
     out = [f"{s.name}: faces marked as an intake echo {-s.fixed_db:g} dB less than flat metal, as an engine face does" for i, s in enumerate(m.stacks)
-           if s.part == "Intake" and s.fixed_db is not None and (m.face_stack == i).any()]
+           if s.part == "Intake" and s.fixed_db is not None and ((m.face_stack == i) & (m.tags[:, 1] < 0)).any()]
     for f in m.features:
         n = f["name"]
         if f["kind"] == "Window" and f["behind"] == "Open":

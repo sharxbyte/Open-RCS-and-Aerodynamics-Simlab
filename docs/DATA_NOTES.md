@@ -5,6 +5,7 @@ What the saved tables contain, how far each was checked, and known problems. All
 ## Files
 - data/INDEX.md: list of every table and its columns.
 - data/materials/radar_permittivity.csv: 105 values. 47 measured at 0.71-10 GHz from NIST TN 1536; the rest are glass, concrete, ceramics, PVB, cardboard, radome laminates, resins, honeycomb, silicon carbide fibre and carbon nanotubes, from makers and papers.
+- data/materials/films.csv: films far thinner than a wave, by resistance per square.
 - data/materials/conductors.csv: pure metals, aerospace alloys and carbon fibre laminate, as conductivity. heat_k is at the same temperature.
 - data/materials/magnetic_absorbers.csv: permittivity and permeability of black iron oxide and carbonyl iron, each in epoxy and in silicone rubber. eps = eps_real - j eps_imag, the same for mu. Rows marked estimated are the versions in the other binder, see BINDER SWAP.
 - data/materials/cardboard_flutes.csv: flute sizes, used to work out corrugated board.
@@ -104,7 +105,8 @@ What the saved tables contain, how far each was checked, and known problems. All
 - STEALTH ECHOES: public estimates that repeat each other, mostly nose-on and with no frequency. No official figure exists.
 - PATTERN PRESETS: only the rows marked measured were tested, with the materials named in the row. A similar material will behave differently.
 - INTAKE ECHOES: one simulation study, at single frequencies. They swing by 10 dB or more between frequencies.
-- GOLD FILM: thin films conduct worse than solid gold. Record the film thickness.
+- GOLD: two materials. "Gold, solid" is a slab from its conductivity. "Gold window film" is a sheet with a resistance per square, in data/materials/films.csv. Never use one for the other: a 5.6 nm slab of solid gold would be 4 ohms per square, and the measured film is 70.
+- GOLD WINDOW FILM: laboratory films on glass, not a canopy. The same 6 nm of gold gave 16 to 70 ohms per square, depending on how cold the glass was. The default is the one made at room temperature. Measured at zero frequency. A thesis abstract (UBC 1965, https://circle.ubc.ca/handle/2429/37541) says films of 10 to 1,000 ohms read nearly the same at 9.7 GHz.
 - ALUMINA: loss varies over 100 times between grades. Always record purity.
 - CERAMICS AT 1 MHz (CoorsTek): do not use at radar frequencies.
 - SILICON CARBIDE, SOLID: conductive. Makers leave permittivity blank.

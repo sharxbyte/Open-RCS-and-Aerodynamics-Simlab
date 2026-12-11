@@ -102,6 +102,7 @@ def test_select_drag_lock_a_node(win):
     win.show_tab(1)
     spin()
     m = win.model_tab
+    m.set_mode("Node")
     i = int(np.argmax(m.m.V[:, 0]))
     QTest.mouseClick(m.view, LEFT, pos=pixel(m.view, m.m.V[i]))
     spin()

@@ -45,7 +45,7 @@ Silicone and other rubbers,lead,missing,missing,waterproof,yes,von Hippel; varie
 Carbonyl iron in rubber,entered,missing,missing,waterproof,yes,"Gama and Rezende 2010: 50, 60 and 70% iron, 2-18 GHz, read from figures. Lower shares are in the same figures"
 Ferrites,lead,missing,missing,depends on product,coating by default,Snoek 1948; Naito and Suetake 1971
 Carbon fibre composite,entered,missing,missing,absorbs some water,only with coating,"Galehdar 2011: IM7/977-3 at 10 GHz, along and across the outer fibres. Lee 2015 not read"
-Gold,entered,lead,missing,waterproof,yes,Matula 1979 (solid gold). Thin films need their thickness or sheet resistance; Ordal 1983/1985 for infrared
+"Gold, solid",entered,lead,missing,waterproof,yes,Matula 1979. Ordal 1983/1985 for infrared
 Black iron oxide (magnetite),entered,lead,missing,depends on product,coating by default,"Ghigna 2020: powder in epoxy at 27 and 60%, 7-150 GHz, read from figures; Schlegel and Wachter 1980 (infrared)"
 Titanium alloy,entered,missing,missing,waterproof,yes,Hust 1971 (A-110AT)
 Nickel alloys,entered,missing,missing,waterproof,yes,"Hust 1971 (Inconel 718, Hastelloy X)"
@@ -53,4 +53,5 @@ Radome laminates,entered,missing,missing,waterproof,yes,"Toray: glass or quartz 
 Aramid honeycomb,entered,missing,missing,absorbs some water,only with coating,Hexcel HRH-10 at 9.375 GHz. Loss missing
 Silicon carbide fibre composite,entered,missing,missing,depends on product,coating by default,"Ren 2020, preprint, 10 GHz. Three fibre types"
 Carbon nanotubes in epoxy,entered,missing,missing,waterproof,yes,"Wang and Zhao 2013: 10% by mass, 2-19 GHz, read from figures"
-Window film (gold or ITO),missing,missing,missing,waterproof,yes,Patents name the films but give no sheet resistance. Typed by the user
+Gold window film,entered,missing,missing,waterproof,yes,"Lemasters 2019: three films about 6 nm thick on glass, in films.csv. No figure for an aircraft canopy was found, so type it when it is known"
+Indium tin oxide window film,missing,missing,missing,waterproof,yes,Patents name the films but give no sheet resistance. Typed by the user

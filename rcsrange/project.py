@@ -19,7 +19,7 @@ import numpy as np
 from . import cad, defence, gpu, openings
 from .const import C0, DEFAULT_RADAR_HZ, DEFAULT_SONAR_HZ, data_dir
 from .grid import Grid
-from .materials import AIR, PEC, Material, library
+from .materials import AIR, PEC, RENAMED, Material, library
 from .model import Model, _pieces, _resolid, enclosed, make_shape, new_shape
 from .ocean import speed_at
 from .physics import SEAWATER_DENSITY
@@ -160,6 +160,12 @@ class Project:
     def model(self, i):
         return next((m for m in self.models if m.id == i), None)
 
+    def flown(self, i):
+        """A model as the radar sees it: with its control surfaces at the angles set in the Wind Tunnel tab."""
+        from . import surfaces
+        m = self.model(i)
+        return surfaces.moved(m) if m is not None and surfaces.turned(m) else m
+
     def mats(self):
         return {**library(), **self.materials}
 
@@ -267,6 +273,8 @@ class Project:
                     d["part_stack"] = put(k + "_part_stack", o.face_stack[one])
                 if o.face_dir.any():
                     d["part_dir"] = put(k + "_part_dir", o.face_dir[one])
+                if (o.tags >= 0).any() and not for_hash:
+                    d["part_tags"] = put(k + "_part_tags", o.tags[one])
             else:
                 if o.locked.any():
                     d["locked"] = put(k + "_locked", o.locked)
@@ -274,6 +282,14 @@ class Project:
                     d["face_stack"] = put(k + "_stack", o.face_stack)
                 if o.face_dir.any():
                     d["face_dir"] = put(k + "_dir", o.face_dir)
+                if (o.tags >= 0).any() and not for_hash:
+                    d["tags"] = put(k + "_tags", o.tags)
+            if for_hash:                                   # a turned control surface changes the echo, its name does not
+                turn = [(i, k["angle"], k.get("opposite", False)) for i, k in enumerate(o.marks) if k["part"] == "Control surface" and k.get("angle")]
+                if turn:
+                    d["turned"], d["surfaces"] = turn, put(k + "_surfaces", np.where(np.isin(o.tags[:, 1], [i for i, *_ in turn]), o.tags[:, 1], -1))
+            if not for_hash and (o.groups or o.marks):
+                d["groups"], d["marks"] = o.groups, o.marks
             d["stacks"] = []
             for i, s in enumerate(o.stacks):
                 q = dict(name=s.name, base=s.base, tile=s.tile, direction=s.direction, fade=s.fade, method=s.method, layers=[])
@@ -343,8 +359,12 @@ class Project:
             site.map = HeightMap(mp["low"] + A[mp["q"]] * mp["step"], mp["dx"], mp["dy"], mp["x0"], mp["y0"], mp["name"], mp["credit"])
             site.map.q, site.map.low, site.map.step = A[mp["q"]], mp["low"], mp["step"]
             site.map.z = mp["low"] + site.map.q * mp["step"]
+        own = {m["name"] for m in meta["materials"]}
+        now = lambda k: RENAMED.get(k, k) if k not in own else k             # library names that have changed since
         models = []
         for d in meta["models"]:
+            if d.get("air") and d["air"].get("skin"):
+                d["air"]["skin"] = now(d["air"]["skin"])
             get = lambda k: A[d[k]] if d.get(k) else None
             stacks = []
             for q in d["stacks"]:
@@ -354,11 +374,13 @@ class Project:
                     for n in ("sculpt", "image"):
                         if n in y:
                             y[n] = A[y[n]]
+                    y["material"] = now(y["material"])
                     ls.append(Layer(**y))
-                stacks.append(Stack(q["name"], q["base"], ls, q["tile"], q["direction"], q["fade"], q.get("method"), q.get("fixed_db"),
+                stacks.append(Stack(q["name"], now(q["base"]), ls, q["tile"], q["direction"], q["fade"], q.get("method"), q.get("fixed_db"),
                                     Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0), q.get("rough"), q.get("bond"), q.get("glue"),
                                     q.get("part", "Body"), q.get("jet"), q.get("recovery")))
-            models.append(replace(openings.build(_load_model(d, get, stacks, A), d.get("features")), air=d.get("air")))
+            body = replace(_load_model(d, get, stacks, A), groups=d.get("groups", []), marks=d.get("marks", []))
+            models.append(replace(openings.build(body, d.get("features")), air=d.get("air")))
         res = {k: _join(v, A) for k, v in meta.get("results", {}).items()}
         mats = {m["name"]: Material.from_dict(m) for m in meta["materials"]}
         return Project(site, [Item(**i) for i in meta["items"]], models, mats, meta["calc"], meta["sim"],
@@ -382,9 +404,9 @@ def _load_model(d, get, stacks, A):
             lock = np.zeros(len(m.V), bool)
             lock[cKDTree(m.V).query(get("lock_at"))[1]] = True
         if m.cad:
-            m = replace(m, locked=lock, face_stack=part("part_stack"), face_dir=part("part_dir"))
+            m = replace(m, locked=lock, face_stack=part("part_stack"), face_dir=part("part_dir"), tags=part("part_tags"))
         else:
-            m = replace(m, locked=get("locked"), face_stack=get("face_stack"), face_dir=get("face_dir"))
+            m = replace(m, locked=get("locked"), face_stack=get("face_stack"), face_dir=get("face_dir"), tags=get("tags"))
         first = (get("V0"), get("F0")) if d.get("V0") else (m.V, m.F)
         return replace(m, stacks=stacks, first=first, mirror=tuple(d["mirror"]) if d.get("mirror") else None)
     if r:
@@ -393,7 +415,7 @@ def _load_model(d, get, stacks, A):
         V, F = get("V"), get("F")
     first = (get("V0"), get("F0")) if d.get("V0") else (V, F)
     m = Model(d["id"], d["name"], V, F, get("locked"), get("face_stack"), get("face_dir"), stacks, None, first,
-              mirror=tuple(d["mirror"]) if d.get("mirror") else None)
+              mirror=tuple(d["mirror"]) if d.get("mirror") else None, tags=get("tags"))
     if not r and not c:
         return m
     # made before solids were kept as solids: give the solid the stacks of the mesh it was saved as

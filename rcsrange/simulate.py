@@ -62,13 +62,14 @@ def run(p: Project, progress=None, stop=None):
     prs = pairs(p)
     if p.site.has_water() and any(e.kind == "sonar" for e, _ in prs):
         need_waterproof(p, *(p.model(o.model) for o in objs if (o.position(t)[:, 2] < 0).any()))
-    bodies = {o.model: Body.of(p.model(o.model)) for o in objs}
+    flown = {o.model: p.flown(o.model) for o in objs}         # with their control surfaces turned
+    bodies = {k: Body.of(m) for k, m in flown.items()}
     rows, warn, heat = [], [], []
     total = max(1, len(objs) * len(prs))
     for a, o in enumerate(objs):
         X, R = o.position(t), o.rotations(t)
         under = p.site.has_water() & (X[:, 2] < 0)
-        m, soaks = p.model(o.model), None
+        m, soaks = flown[o.model], None
         if hot.flies(o) and p.calc.get("heat", True) and not under.all():
             soaks = hot.along(m, p.mats(), t, hot.path_speed(o, t), X[:, 2], flight.settings(m)["warmer"])
             fails = sorted((f for s in soaks.values() for f in s.failures), key=lambda f: f.time)

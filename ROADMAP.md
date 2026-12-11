@@ -5,7 +5,7 @@ Everything listed here is unfinished. Finished features are removed, so what the
 Where part of a feature exists, the line says what works now. Sections are not in order of priority. The new flight features depend on each other, so build them in this order:
 
 1. Airflow accuracy, the first four items of [section 10](#10-wind-tunnel). The forces feed everything after it.
-2. Sketched control surfaces, then thrust needed to stay level ([section 11](#11-control-surfaces-and-flight-control))
+2. Finish the control surfaces, then thrust needed to stay level ([section 11](#11-control-surfaces-and-flight-control))
 3. Lift, thrust and turbulence on the model ([section 10](#10-wind-tunnel)). Turbulence waits for the friction model.
 4. Splines and the flight plan, then the step-by-step run, then the timeline ([section 6](#6-flight-path-and-timeline))
 5. Flight control ([section 11](#11-control-surfaces-and-flight-control)), which needs the path and the control surfaces
@@ -30,6 +30,8 @@ Where part of a feature exists, the line says what works now. Sections are not i
 - [15. Libraries for this work](#15-libraries-for-this-work)
 
 ## 1. Shape editing and import
+
+**Import**
 
 - [ ] Wrap a mesh that has large missing areas. *Now: every hole gets a flat or a pointed lid, whatever its size, and the widest one is shown.*
 - [ ] Name an aircraft's front after an import. *Now: the +x side is the front until you choose another.*
@@ -188,16 +190,13 @@ Air only, with no sonar, from a hover to Mach 2.3. Engine power, fuel and airflo
 
 ## 11. Control surfaces and flight control
 
-**Control surfaces**
+**Control surfaces.** *Now: faces marked in the Model tab become a control surface, with their front edge as the hinge. Both airflow methods and the echo turn them, and the saved model stays as it is.*
 
-- [ ] Draw a control surface on the model with the same sketch tools as windows and ports. A rectangle drawn from corner to corner is the default. It snaps to a trailing edge, and the side opposite that edge is the hinge. *Now: a strip set by typed shares of the span and chord.*
-- [ ] The largest angle each way, typed for each surface. 0 degrees is flat with the wing.
-- [ ] Nothing moves in the model. The sketched area is turned about its hinge inside the calculations only.
-- [ ] Lift, drag, nose and roll effect, and the turning force at the hinge, from its area and angle. *Now: the quick method turns the surface and gives its full ideal effect. Other programs reduce it with a measured factor, because air breaks away at large angles (Olson 2015, Fig. 3).*
-- [ ] Control surfaces in the detailed method. *Now: drawn straight, with a note. Above Mach 0.7 their effect is taken from Mach 0.7.*
-- [ ] Radar echo with the surface turned: its area at its new angle, the step at its ends, and the gap at the hinge. Layers on it turn with it.
-- [ ] Highlight a surface while it is in use, with its angle beside it
-- [ ] Open projects that have the present typed strips
+- [ ] Finish testing them. *Now: the hinge, the turned shape and the quick method have passed. The echo, saving, the cut openings, the detailed method and the window have not been run.*
+- [ ] Reduce the effect of large angles in the quick method by a measured factor (Olson 2015, Fig. 3). *Now: the full ideal effect, with a note.*
+- [ ] Above Mach 0.7, the balance of the aircraft uses the detailed effect. *Now: it is taken from Mach 0.7.*
+- [ ] Turn surfaces in the graph of what each face adds to the echo. *Now: drawn straight there, with a note.*
+- [ ] Turn the typed strips of older projects in the detailed method. *Now: they still open and work in the quick method only.*
 
 **Thrust needed to stay level**
 
@@ -235,13 +234,12 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 
 | Status | Materials |
 |---|---|
-| Nothing found yet | Papier-mâché, hickory, polyurethane, solid silicon carbide and boron carbide, reinforced concrete, gold and indium tin oxide window films |
+| Nothing found yet | Papier-mâché, hickory, polyurethane, solid silicon carbide and boron carbide, reinforced concrete, indium tin oxide window film, and the resistance of gold film on a real canopy |
 | Needs conductivity | Steel, stainless steel, brass and galvanized steel by alloy, with permeability for steel. Graphite by grade |
 | Source known, values not entered | Paper, balsa, iron, graphene, polycarbonate, polypropylene, HDPE, expanded polystyrene, polyester resin, 3D-printed plastics, rubbers, ferrites |
 | Similar material used instead | Birch plywood, white oak, tempered glass |
 | Incomplete | Laminated-glass film (PVB) and aramid honeycomb: no loss figure. Porcelain and mullite: 1 MHz only. Cardboard: 0.5 to 3 GHz only, and held at its 3 GHz value above that, with a warning. Carbon fibre and silicon carbide fibre: near 10 GHz only |
 
-- [ ] Thin metal film on a window, set by its resistance per square. *Now: solid gold only. A film conducts worse than solid gold.*
 - [ ] Any share of powder in an absorber, between the shares measured. *Now: black iron oxide at 27 and 60%, and carbonyl iron at 50, 60 and 70%, as separate materials.*
 - [ ] Measured values for carbonyl iron in epoxy and black iron oxide in silicone. *Now: estimated from the version in the other binder.*
 - [ ] Silicone versions of the carbon nanotube epoxy and of the glass and quartz laminates. *Now: epoxy or cyanate only. The nanotubes form a conducting network that the estimate for powders does not cover.*
@@ -261,7 +259,7 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 | Carbonyl iron and black iron oxide in silicone | Expansion, stiffness, heat. *Now: strength and limit of a similar sheet* |
 | Carbonyl iron in epoxy | Expansion, stiffness, strength, heat. *Now: the temperature limit of the bare epoxy* |
 | E-glass, quartz and cyanate laminates, their resins, aramid honeycomb | Strength and stiffness. Expansion and heat for all but E-glass |
-| Nylon, PVC, porcelain, gold | One of density, heat capacity and conductivity, so heat soaking in cannot be followed |
+| Nylon, PVC, porcelain, solid gold | One of density, heat capacity and conductivity, so heat soaking in cannot be followed |
 | Alumina 96%, zirconia, LE101 ceramic | Highest temperature |
 | Titanium A-110AT | Strength above 21 °C |
 | Most other metals, plastics, ceramics, glass, wood and stone | Stiffness and strength above room temperature |
@@ -283,6 +281,12 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 - [ ] Check the water ratings against product data. They are starting assumptions, and sonar refuses to run on an outer layer that is not rated waterproof
 
 ## 14. Checks not yet done
+
+**Before the next release**
+
+- [ ] Run the whole test suite. *Now: only the tests for shapes, groups, choosing in the Model tab, hinges and the quick method have been run since the Model tab changed. Those passed.*
+- [ ] Build the program again and run its self-check
+- [ ] Then remove passed tests of features that did not change, and keep a zipped copy
 
 | Check | Compare with |
 |---|---|

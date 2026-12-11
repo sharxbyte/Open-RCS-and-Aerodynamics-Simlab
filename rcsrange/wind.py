@@ -362,7 +362,7 @@ def _influence(V, F, X, group, source=True, block=400):
 
 
 def turned(n, axis, deg):
-    a, k = np.radians(deg), np.asarray(axis, float) / np.linalg.norm(axis)
+    a, k = np.atleast_1d(np.radians(deg))[:, None], np.asarray(axis, float) / np.linalg.norm(axis)
     return n * np.cos(a) + np.cross(k, n) * np.sin(a) + np.outer(n @ k, k) * (1 - np.cos(a))
 
 
@@ -377,21 +377,30 @@ class Control:
     opposite: bool = False             # the other side moves the other way
     limit: float = 25.0
     trim: bool = True                  # may be used to hold the nose
+    pieces: tuple = ()                 # for faces marked on the model: its moving pieces (surfaces.Panel), in place of the shares
 
 
 def control_faces(body, k):
-    """(faces, +1 or -1 per face for the way they turn)."""
+    """[(faces, share of each that moves, hinge, degrees with the trailing edge down)]"""
+    if k.pieces:
+        out = []
+        for p in k.pieces:
+            b = (np.array([[i, j, 4 - i - j] for i in range(5) for j in range(5 - i)]) * .94 + .08) / 4.24        # places spread over a face
+            share = p.holds(np.einsum("kj,fjd->fkd", b, body.V[body.F])).mean(1)
+            f = np.flatnonzero(share)
+            out.append((f, share[f], p.hinge, -k.angle if k.opposite and p.side < 0 else k.angle))
+        return out
     c, _, _ = geometry(body.V, body.F)
     if not len(body.tails):
-        return np.zeros(0, int), np.zeros(0)
+        return []
     mid = body.V[body.tails[:, :2]].mean(1)
     y0 = body.centre[1]
     y = np.abs(c[:, 1] - y0) / (body.span / 2)
     tail = mid[np.argmin(np.abs(c[:, None, 1] - mid[None, :, 1]) + 1e-3 * np.abs(c[:, None, 2] - mid[None, :, 2]), axis=1)]
     local = _chords(body, c[:, 1])
-    on = (y >= k.inner) & (y <= k.outer) & (c[:, 0] < tail[:, 0] + k.chord * local)
-    f = np.flatnonzero(on)
-    return f, np.where(k.opposite & (c[f, 1] < y0), -1.0, 1.0)
+    f = np.flatnonzero((y >= k.inner) & (y <= k.outer) & (c[:, 0] < tail[:, 0] + k.chord * local))
+    other = k.opposite & (c[f, 1] < y0)
+    return [(q, np.ones(len(q)), np.array([0, 1.0, 0]), d) for q, d in ((f[~other], k.angle), (f[other], -k.angle)) if len(q)]
 
 
 def _chords(body, y):
@@ -426,6 +435,7 @@ class Result:
     vortex: float = 0.0
     method: str = "Quick"
     note: list = field(default_factory=list)
+    hinge: dict = field(default_factory=dict)      # turning force at the hinges of each marked control surface, over dynamic pressure, m3
 
 
 def finish(body, alpha, beta, mach, cp, flow, F, M, parts, vortex=0.0, method="Quick", note=()):
@@ -586,11 +596,10 @@ class Quick:
         if any(k.angle for k in controls):
             n = n.copy()
             for k in controls:
-                f, way = control_faces(self.body, k)
-                f, i = np.unique(self.group[f], return_index=True)
-                for s in (-1.0, 1.0):                             # trailing edge down turns about the left axis
-                    q = f[way[i] == s]
-                    n[q] = turned(n[q], [0, 1, 0], -s * k.angle)
+                for f, share, hinge, deg in control_faces(self.body, k):
+                    part = np.bincount(self.group[f], share * self.fa[f], len(self.a)) / self.a
+                    q = np.flatnonzero(part)                      # trailing edge down turns about the axis that points left
+                    n[q] = turned(n[q], hinge, -deg * part[q])
         rhs = self.S @ ((n @ U) / self.k)
         if not len(t):
             return lu_solve(self.lu, rhs, check_finite=False), np.zeros(0)
@@ -633,7 +642,16 @@ class Quick:
             extra, dF, dM = self._vortex(alpha, beta, controls, P @ ax[2], induced)
             F, M = F + dF, M + dM
             parts["lift"] += float(dF @ ax[0])
-        return finish(b, alpha, beta, self.mach, cp2, v, F, M, parts, extra, "Quick", note)
+        out = finish(b, alpha, beta, self.mach, cp2, v, F, M, parts, extra, "Quick", note)
+        out.hinge = {k.name: self._hinge(k, pressure) for k in controls if k.pieces}
+        return out
+
+    def _hinge(self, k, pressure):
+        """Turning force of the air about the hinges of a marked surface, over dynamic pressure, in m3. Positive lowers the trailing edge."""
+        total = 0.0
+        for (f, share, hinge, _), p in zip(control_faces(self.body, k), k.pieces):
+            total -= (np.cross(self.fc[f] - p.at, pressure[f] * share[:, None]) @ hinge).sum() * self.body.area
+        return float(total)
 
     def kept(self, re):
         """(share of the lift that is left with friction, how it was found). From the wing section at a quarter of the span."""

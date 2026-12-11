@@ -161,19 +161,19 @@ Copper,conductivity_ratio,726.9,0.244678,Matula 1979 (doi 10.1063/1.555614),"Tab
 Copper,conductivity_ratio,926.9,0.194528,Matula 1979 (doi 10.1063/1.555614),"Table 2, p. 1161: resistivity at 293 K over resistivity",measured
 Copper,conductivity_ratio,1084.4,0.164979,Matula 1979 (doi 10.1063/1.555614),"Table 2, p. 1161: resistivity at 293 K over resistivity",measured
 Copper,melt_c,,1084.4,Matula 1979 (doi 10.1063/1.555614),"Table 2, p. 1161, 1357.6 K",measured
-Gold,conductivity_ratio,-73.1,1.51436,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,-23.1,1.18777,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,19.9,1,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,126.9,0.712584,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,226.9,0.557121,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,326.9,0.454154,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,426.9,0.380674,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,526.9,0.325206,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,626.9,0.281608,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,726.9,0.246383,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,926.9,0.192756,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,conductivity_ratio,1064.4,0.165372,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
-Gold,melt_c,,1064.4,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209, 1337.58 K",measured
+"Gold, solid",conductivity_ratio,-73.1,1.51436,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,-23.1,1.18777,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,19.9,1,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,126.9,0.712584,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,226.9,0.557121,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,326.9,0.454154,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,426.9,0.380674,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,526.9,0.325206,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,626.9,0.281608,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,726.9,0.246383,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,926.9,0.192756,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",conductivity_ratio,1064.4,0.165372,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209: resistivity at 293 K over resistivity",measured
+"Gold, solid",melt_c,,1064.4,Matula 1979 (doi 10.1063/1.555614),"Table 5, p. 1209, 1337.58 K",measured
 Copper,expansion_1e6_k,21,16.6,NIST cryogenic material properties,"OFHC copper at 293 K, calculated from the fit",calculated with
 Copper,heat_c_j_kgk,27,389,NIST cryogenic material properties,"OFHC copper at 300 K, calculated from the fit, 10% error",calculated with
 Copper,heat_k_w_mk,27,396,NIST cryogenic material properties,"OFHC copper, RRR 100, at 300 K, calculated from the fit",calculated with
@@ -350,7 +350,7 @@ Cyanate ester resin (BTCy-1A),soften_c,,185,"Toray, Radome and Antenna Materials
 "Carbon fibre laminate (IM7/977-3), along the outer fibres; Carbon fibre laminate (IM7/977-3), across the outer fibres",soften_c,,178,"Cytec, CYCOM 977-3 technical data sheet","Table 1, p. 2, resin G', after soaking in water",datasheet
 Aluminium,density_kg_m3,,2699,NIST X-ray mass attenuation coefficients,"Table 1, elements",measured
 Copper,density_kg_m3,,8960,NIST X-ray mass attenuation coefficients,"Table 1, elements",measured
-Gold,density_kg_m3,,19320,NIST X-ray mass attenuation coefficients,"Table 1, elements",measured
+"Gold, solid",density_kg_m3,,19320,NIST X-ray mass attenuation coefficients,"Table 1, elements",measured
 Titanium alloy A-110AT,density_kg_m3,,4540,NIST X-ray mass attenuation coefficients,"Table 1, elements: pure titanium",similar material
 Aluminium alloy 7039,density_kg_m3,,2740,"Wikipedia, 7039 aluminium alloy","property tables, temper not stated. Secondary source",datasheet
 Aluminium alloy 7039,melt_c,,482,"Wikipedia, 7039 aluminium alloy","property tables, temper not stated. Secondary source. Melts from 482 to 638 C",datasheet
@@ -534,10 +534,10 @@ Concrete (ITU); Concrete slab (44.2 mm),limit_c,,300,"Wikipedia, Concrete degrad
 Copper,modulus_gpa,21,117,"Engineering Toolbox, Young's modulus",Copper,secondary source
 Copper,strength_mpa,21,220,"Engineering Toolbox, Young's modulus","Copper, pull",secondary source
 Copper,yield_mpa,21,70,"Engineering Toolbox, Young's modulus","Copper, yield",secondary source
-Gold,modulus_gpa,21,77.2,"Wikipedia, Young's modulus",Gold,secondary source
-Gold,expansion_1e6_k,21,14.2,"Engineering Toolbox, linear expansion",Gold,secondary source
-Gold,heat_c_j_kgk,21,129,"Wikipedia, Table of specific heat capacities",Gold,secondary source
-Gold,strength_mpa,21,100,"Wikipedia, Yield (engineering)","Gold, pull",secondary source
+"Gold, solid",modulus_gpa,21,77.2,"Wikipedia, Young's modulus",Gold,secondary source
+"Gold, solid",expansion_1e6_k,21,14.2,"Engineering Toolbox, linear expansion",Gold,secondary source
+"Gold, solid",heat_c_j_kgk,21,129,"Wikipedia, Table of specific heat capacities",Gold,secondary source
+"Gold, solid",strength_mpa,21,100,"Wikipedia, Yield (engineering)","Gold, pull",secondary source
 Aluminium,yield_mpa,21,15,"Wikipedia, Yield (engineering)","Pure aluminium, low end of 15 to 20",secondary source
 Aluminium,strength_mpa,21,40,"Wikipedia, Yield (engineering)","Pure aluminium, low end of 40 to 50",secondary source
 Titanium alloy A-110AT,melt_c,,1668,"Wikipedia, Titanium",Pure titanium. The alloy starts to melt somewhat lower,secondary source

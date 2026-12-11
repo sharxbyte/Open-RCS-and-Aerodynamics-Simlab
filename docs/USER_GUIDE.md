@@ -27,8 +27,9 @@ This program estimates how strongly a shape echoes radar or sonar, how layers on
 | Turn the view | Drag with the right button |
 | Move the view | Drag with the middle button |
 | Zoom | Mouse wheel: up comes closer, down goes further away |
-| Select | Click with the right or the left button |
-| Select several things in the Model tab | Drag a loop around them with the left button. In the other tabs, a left drag turns the view |
+| Select | Click with the left button |
+| Select several things in the Model tab | Drag an outline around them with the left button, then press Enter. In the other tabs, a left drag turns the view |
+| See what can be done with the selection | Right-click without dragging, in the Model and Test Range tabs. This never changes the selection |
 | Zoom to the selected thing | F |
 | Switch tabs | Ctrl+1 to Ctrl+4 |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
@@ -84,14 +85,24 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 - **Import…** reads STEP, IGES, BREP, STL, OBJ, PLY, 3MF, glTF and OFF files. **Basic shape…** makes a simple one.
 - Files larger than 5 MB are read in the background. One with more than 1.5 million faces is made lighter on the way in, and a message says by how much.
 - Set the **Front and size** after an import. The arrow in the view shows the front. Press the name of the side that should be the front, or choose some faces and press **The chosen faces point forward**. Then type the real length, width or height, and the whole model scales to it.
-- **Symmetrical: edit both sides together** repeats each edit on the other side of the mirror plane. The view names the two sides. It is on for basic shapes. An imported model that is nearly symmetrical brings up a question with the choice of half to keep.
+- **Symmetrical: edit both sides together** repeats each edit on the other side of the mirror plane. The view names the two sides, and a paler pink shows what will change on the other side. It is on for basic shapes. An imported model that is nearly symmetrical brings up a question with the choice of half to keep.
+- **Find the middle** places the mirror plane where most of the surface matches its own mirror image. Faces that cross it are cut there, which changes neither the shape nor the volume. **Copy left half** and **Copy right half** make the other half match, and a message says how much the volume changed.
 
 **Choosing parts of the model**
 
 - Choose **Node**, **Edge**, **Face** or **Area**, then click on the model. What is chosen turns pink, and a light mark shows what a click would take.
 - Ctrl+click adds or removes one. Shift+click takes the whole smooth area around it.
-- Drag a loop with the left button to choose everything in it that you can see. Hold Ctrl or Shift to add to what is chosen. Turn on **Lasso through** to take what is hidden behind as well.
+- Drag with the left button to choose everything you can see inside a rectangle. Beside **Drag**, choose **Oval** or **Lasso** for another outline.
+- The outline stays until you are content with it. Pull a handle to resize it, or its inside to move it. Press Enter or **Confirm** to keep the selection, or Esc to go back to what was chosen before.
+- Hold Ctrl or Shift while dragging to add to what is chosen. Turn on **Through** to take what is hidden behind as well.
 - **Area up to** is the angle between faces at which an area ends. Make it smaller if areas come out too large.
+
+**Groups**
+
+- **Group** gives the chosen faces a name in the list, so that you can choose them again with one click. It does not say what they are and does not change the echo.
+- Choose several groups with Ctrl+click and press **Group** to put them inside a new one. Groups can be nested as deep as you like.
+- **Ungroup** moves what is inside up one level.
+- **Merge into one flat face** replaces the chosen faces with their average plane. The faces around them follow, so a closed mesh stays closed. A selection that bends too far is refused.
 
 **Fewer faces**
 
@@ -111,7 +122,12 @@ Downloaded models often have far more faces than they need, which makes every ca
 
 **What the faces are**
 
-Choose faces, then set **These faces are** to **Body**, **Window**, **Intake** or **Exhaust**.
+Choose faces or a whole group, then set **These faces are**, in the panel or with a right click. Everything you do not name is body.
+
+- You can give a group one type and then change a group inside it, or single faces. The rest keeps its type.
+- **Make it body** takes a type away. The faces get the layers of the body around them.
+- A **control surface** and an **intake cover** have the body's layers, and follow when those change, until you give them layers of their own.
+- Air comes in through an intake cover when the model has no other intake.
 
 - A window starts as 5 mm of window glass. Change it in the Layers tab.
 - An intake echoes like an engine face, 15 dB less than flat metal. That figure is an assumption, and you can change it in the Layers tab.
@@ -142,7 +158,7 @@ Use these to cut an opening that the model does not have. If it is already part 
 - Layers are listed from the body outward. **+ Add** puts a new one on the outside.
 - **Details** sets the material and thickness. A thickness is measured straight up, or square to the surface for an even coat over relief.
 - **Tile** gives a layer a pattern: a built-in one, an image, a formula, or your own sculpting. To start from a published test instead, choose **Published pattern…** when adding a stack. Each one says where it was tested and whether it matches here.
-- **Covering** puts the stack on the whole model, or on the faces you have selected.
+- **Covering** puts the stack on the whole body, or on the faces you have selected. Windows, intakes and exhausts keep their own.
 - **Cut** shows the stack sliced open and marks places where a layer is too thin.
 - **Plots…** shows the power reflected, passed through and absorbed.
 - **Search for a design…** looks for the weakest echo within your limits on thickness, weight and materials. Treat the results as starting points.
@@ -188,7 +204,7 @@ Choose **Whole model** or **Wing section** at the top, set the air on the left, 
 | Hover and vertical take-off | Whether the ports lift the weight and balance it, the effect of the ground, and the change to flight on the wings |
 
 - Mark an intake and an exhaust in the Model tab, or cut them. Their pressure, temperature and jet direction are set here. A message says whether the intakes or the outlets limit the flow.
-- Add control surfaces along the trailing edge. Those marked **Used to hold the nose** are moved to balance the model.
+- Control surfaces are faces you marked in the Model tab, at a trailing edge. Their front edge is the hinge. Type the angle to test here: the airflow and the radar echo then use the turned surface, while the model itself stays as it is. Those marked **Used to hold the nose** are moved to balance the model.
 - Above Mach 0.7, first run the detailed method with **Curves against angle of attack** on.
 - **Mark paths it cannot fly on the Test Range** checks level flight, climb and speed up to Mach 0.7.
 
