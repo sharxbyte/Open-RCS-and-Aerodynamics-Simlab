@@ -223,7 +223,6 @@ Air only, with no sonar, from a hover to Mach 2.3. Engine power, fuel and airflo
 
 ## 12. Measurement and release
 
-- [ ] Build and publish a new Windows release. *Now: the latest one, v0.1.0, has none of the mesh tools, 3MF reading, sketching or face marking that the source has. `build.py` does not yet put the third-party licenses in the zip.*
 - [ ] Windows installer. Needs an installer builder such as Inno Setup, which is not on the development PC
 
 ## 13. Missing material data
