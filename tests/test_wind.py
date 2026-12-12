@@ -219,6 +219,26 @@ def fly(m, kind, **k):
     return tunnel.fly(m, dict(O, ground=5.0, **k), kind)
 
 
+def test_uniform_density_centre_uses_enclosed_volume():
+    V = np.array([[0, 0, 0], [6, 0, 0], [0, 1, 0], [0, 0, 1]], float)
+    F = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+    m = Model(1, "Tetrahedron", V, F)
+    assert flight.volume_centre(m) == pytest.approx([1.5, .25, .25])
+    assert flight.centre_of_gravity(m, [2, 3, 4]) == pytest.approx([2, 3, 4])
+    open_model = Model(2, "Open", V, F[:-1])
+    assert flight.volume_centre(open_model) is None
+    with pytest.raises(ValueError, match="closed solid"):
+        flight.centre_of_gravity(open_model, None)
+
+
+def test_aerodynamics_only_needs_no_mass_or_thrust(monkeypatch):
+    m = jet()
+    m.air.update(mass=0.0, cg=None)
+    monkeypatch.setattr(thrust, "balance", lambda *args, **kwargs: pytest.fail("aerodynamic analysis must not calculate thrust"))
+    r = fly(m, "aerodynamics")
+    assert r["kind"] == "aerodynamics" and r["lift"] > 0 and r["drag"] > 0 and np.isfinite(r["stable"])
+
+
 def test_gliding_balances():
     r = fly(jet(), "gliding")
     assert r["ratio"] > 2 and r["held"] and r["stable"] > 0 and r["sink"] < r["ratio_speed"] and r["stall"] < r["sink_speed"] * 1.01

@@ -12,7 +12,7 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 LICENSE_DISTRIBUTIONS = {
     "embreex", "imagecodecs", "lxml", "manifold3d", "networkx", "numpy",
     "platformdirs", "pyopencl", "pytools", "pyside6essentials", "scipy",

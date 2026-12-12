@@ -99,6 +99,20 @@ def test_each_kind_of_flight_has_its_own_settings(wind, win):  # noqa: F811
     assert "It can hover" in words(wind.out) and "From hover to flight" in words(wind.out)
 
 
+def test_aerodynamics_only_shows_volume_centre_without_thrust(wind, win):  # noqa: F811
+    model = win.p.models[0]
+    model.air.update(mass=0.0, cg=None)
+    wind.build()
+    assert "uniform density by volume" in words(wind.panel)
+    wind.put("flight")("aerodynamics")
+    spin(.1)
+    assert "Mass" not in words(wind.panel) and "Pressure ratio" not in words(wind.panel)
+    wind.run_flight()
+    wait(win)
+    assert "Lift coefficient" in words(wind.out) and "Thrust needed" not in words(wind.out)
+    assert "centre of gravity" in words(wind.out)
+
+
 def test_flight_settings_can_be_undone(wind, win):  # noqa: F811
     wind.change("mass")(4000.0)
     spin(.1)

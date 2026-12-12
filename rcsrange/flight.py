@@ -19,12 +19,34 @@ SETTINGS = dict(mass=0.0, cg=None, controls=[], height=0.0, warmer=0.0, skin=Non
 
 
 def settings(m):
-    """The flight settings of a model, with the middle of the body as centre of gravity until one is typed."""
+    """The flight settings of a model."""
     s = {**SETTINGS, **(m.air or {})}
     s["controls"] = [k if isinstance(k, W.Control) else W.Control(**k) for k in s["controls"]] + [
         W.Control(name=k["name"], angle=k["angle"], opposite=k["opposite"], limit=k["limit"], trim=k["trim"] and not k["opposite"], pieces=tuple(ps))
         for _, k, ps in surfaces.marked(m) if ps]
     return s
+
+
+def volume_centre(m):
+    """Centre of mass for uniform-density material, or None when the mesh is not a solid."""
+    mesh = m.mesh()
+    if not mesh.is_watertight:
+        return None
+    mesh.fix_normals(multibody=True)
+    if not np.isfinite(mesh.volume) or mesh.volume <= 0:
+        return None
+    centre = np.asarray(mesh.center_mass, float)
+    return centre if np.isfinite(centre).all() else None
+
+
+def centre_of_gravity(m, cg):
+    """Use a typed centre of gravity, or infer one from the model's enclosed volume."""
+    if cg is not None:
+        return np.asarray(cg, float)
+    centre = volume_centre(m)
+    if centre is None:
+        raise ValueError("A uniform-density centre of gravity needs a closed solid. Repair the model or enter one manually")
+    return centre
 
 
 @dataclass

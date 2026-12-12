@@ -17,7 +17,7 @@ from .report_tab import Table
 from .view3d import View3D
 from .widgets import Choice, Number, Panel, button, check, label, row
 
-FLIGHTS = {"powered": "Powered flight", "gliding": "Gliding", "hover": "Hover and vertical take-off"}
+FLIGHTS = {"aerodynamics": "Aerodynamics only", "powered": "Powered flight", "gliding": "Gliding", "hover": "Hover and vertical take-off"}
 BINS = (-60.0, -45.0, -30.0)              # dBsm; the line of an edge grows thicker at each
 WIDTH = (1.5, 3.5, 5.5, 8.0)
 DRAG = {"lift": "From lift", "friction": "Friction (formula)", "blunt": "Blunt areas (least certain)", "pressure": "From pressure, with shocks and lift"}
@@ -93,7 +93,11 @@ class WindTab(QWidget):
 
     def key(self, *names):
         m, o = self.m, self.opt
-        return json.dumps([self.shape_key(), m.air, hot.key(m), tunnel.jets_key(m) if "flight" in names else None, {k: o[k] for k in ("mach", "height", "warmer", *names)}], sort_keys=True, default=str)
+        air = m.air
+        if "flight" in names and o["flight"] == "aerodynamics" and air:
+            air = {k: v for k, v in air.items() if k != "mass"}
+        jets = tunnel.jets_key(m) if "flight" in names and o["flight"] != "aerodynamics" else None
+        return json.dumps([self.shape_key(), air, hot.key(m), jets, {k: o[k] for k in ("mach", "height", "warmer", *names)}], sort_keys=True, default=str)
 
     def wind_key(self):
         return self.key("alpha", "beta", "method", "detail", "curve")
@@ -230,23 +234,35 @@ class WindTab(QWidget):
         s = flight.settings(m)
         P.head("Flight")
         P.field("Kind", Choice([(v, k) for k, v in FLIGHTS.items()], o["flight"], self.put("flight")))
-        P.field("Mass", Number(s["mass"], "kg", 1, 0, 1e6, 3, fn=self.change("mass")))
+        if o["flight"] != "aerodynamics":
+            P.field("Mass", Number(s["mass"], "kg", 1, 0, 1e6, 3, fn=self.change("mass")))
         b = self.body()
         if isinstance(b, str):
             P.add(label(b, "warn"))
             return
-        cg = s["cg"] if s["cg"] is not None else b.centre.tolist()
+        user_cg = s["cg"] is not None
+        volume_cg = None if user_cg else flight.volume_centre(m)
+        cg = np.asarray(s["cg"], float) if user_cg else volume_cg
+        if cg is None:
+            cg = b.centre
 
         def move(i):
             return self.change(f"cg{i}", make=lambda v: {"cg": [v if j == i else x for j, x in enumerate(cg)]})
         P.field("Centre of gravity, from the nose", Number(b.V[:, 0].max() - cg[0], "m", 1, -1e4, 1e4, 3, .01, lambda v: move(0)(b.V[:, 0].max() - v)))
         P.field("Centre of gravity, up", Number(cg[2], "m", 1, -1e4, 1e4, 3, .01, move(2)))
-        if s["cg"] is None:
-            P.add(label("Not typed yet: it is taken at a quarter of the mean chord.", "muted"))
+        if user_cg:
+            P.add(label("User-adjusted centre of gravity.", "muted"))
+        elif volume_cg is not None:
+            P.add(label("Default assumes uniform density by volume. Editing a value sets a user-adjusted centre.", "muted"))
+        else:
+            P.add(label("Cannot estimate a volume centre from this mesh. The displayed aerodynamic reference is a placeholder; enter a centre manually.", "warn"))
         if o["flight"] == "hover":
             P.field("Height above the ground", Number(o["ground"], "m", 1, 0, 1e4, 2, .5, self.put("ground")))
         else:
             self.control_list(P, s)
+        if o["flight"] == "aerodynamics":
+            P.add(button("Calculate flight", self.run_flight))
+            return
         ports, done = [(i, f) for i, f in enumerate(m.features) if f["kind"] != "Window"], set()
         for f in openings.marked(m):                   # patches of one thing share their settings
             if f["at_list"] not in done:
@@ -476,7 +492,7 @@ class WindTab(QWidget):
         P.head("Flight")
         env = self.p.results.get("envelopes", {}).get(str(self.opt["model"]))
         if r is None:
-            P.add(label("Type the mass, then press Calculate flight.", "muted"))
+            P.add(label("Press Calculate flight to see aerodynamic stability." if self.opt["flight"] == "aerodynamics" else "Type the mass, then press Calculate flight.", "muted"))
             return
         if not fresh:
             P.add(label("Out of date: the model or the settings have changed. Press Calculate flight again.", "warn"))
@@ -485,6 +501,9 @@ class WindTab(QWidget):
                 P.add(label("This model makes no lift, so it cannot glide.", "warn"))
             else:
                 self.cards(P, [("Best glide", f"{r['ratio']:.1f} : 1", f"at {r['ratio_speed']:.1f} m/s"), ("Least sink", f"{r['sink']:.2f} m/s", f"at {r['sink_speed']:.1f} m/s"), ("Stall speed", f"{r['stall']:.1f} m/s", f"{r['stall'] / tunnel.KNOT:.0f} kn")])
+        elif r["kind"] == "aerodynamics":
+            self.cards(P, [("Lift coefficient", f"{r['lift']:.3f}", ""), ("Drag coefficient", f"{r['drag']:.4f}", ""), ("Nose-up moment", f"{r['pitch']:.4f}", "coefficient")])
+            P.add(label("Airframe forces and stability only; mass and engine thrust are not included.", "muted"))
         elif r["kind"] == "powered":
             l = r["level"]
             P.add(label("It can fly level at this speed." if l["ok"] else f"It cannot fly level at this speed. {l['why']}.", None if l["ok"] else "warn"))
@@ -510,7 +529,7 @@ class WindTab(QWidget):
                 g = XYPlot(190)
                 g.set(c["speed"], [("Thrust needed", np.array(c["need"]), "s1", False)], "Speed, m/s", "Thrust, N", level=(c["have"], "available"))
                 P.add(g)
-        if r["kind"] != "gliding":
+        if r["kind"] not in ("gliding", "aerodynamics"):
             P.add(label(r["limit"] + ".", "muted"))
             if r["rows"]:
                 P.add(Table(["Port", "Thrust", "Gas speed", "Mass flow"], [[x["name"], self.force(x["thrust"]), f"{x['speed']:.0f} m/s", f"{x['flow'] * r['share']:.3g} kg/s"] for x in r["rows"]]))
@@ -518,7 +537,7 @@ class WindTab(QWidget):
             s = r["stable"]
             P.add(label(f"The centre of gravity is {abs(100 * s):.0f}% of the chord {'ahead of' if s >= 0 else 'behind'} the point where lift acts, so the model is {'stable' if s > 0.02 else 'close to neutral' if s > -.02 else 'unstable and needs a computer to fly it'}.", "muted"))
         self.notes(P, r["notes"])
-        if r["kind"] != "hover":
+        if r["kind"] in ("powered", "gliding"):
             P.add(button("Mark paths it cannot fly on the Test Range", self.run_envelope, "Calculates level flight, climb and turns at six speeds up to Mach 0.7"))
             if env and env["key"] != tunnel.envelope_key(self.m):
                 P.add(label("The marks on the Test Range are out of date.", "warn"))

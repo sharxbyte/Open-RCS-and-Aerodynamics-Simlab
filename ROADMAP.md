@@ -11,6 +11,8 @@ Where part of a feature exists, the line says what works now. Sections are not i
 5. Flight control ([section 11](#11-control-surfaces-and-flight-control)), which needs the path and the control surfaces
 6. Sensor models ([section 5](#5-radar-range-and-sensors)). These need nothing from the steps above, so they can be built at any time.
 
+**Version 0.1.2 focus:** airflow and stability without engine thrust; an explicit uniform-density centre-of-gravity default; clearer separation of thrusters and residual exhaust; more reliable shape editing and undo; terrain and tile workflow improvements; and faster, animated wind-tunnel results. The requested work is marked **0.1.2** below.
+
 **Contents**
 
 - [1. Shape editing and import](#1-shape-editing-and-import)
@@ -31,6 +33,14 @@ Where part of a feature exists, the line says what works now. Sections are not i
 
 ## 1. Shape editing and import
 
+**Model editing — 0.1.2**
+
+- [ ] **0.1.2:** Separate import and symmetry controls from a model-manipulation tab for faces and nodes. Make face merging the prominent operation, and keep import-only controls off the manipulation tab after import.
+- [ ] **0.1.2:** Draw a seam to divide adjacent faces (including facets within a chosen tolerance), then flatten each resulting section onto its own plane. Offer a smooth option as well.
+- [ ] **0.1.2:** Keep lasso selections attached to the selected surface so zooming, panning or revolving the camera does not change the selected area.
+- [ ] **0.1.2:** Complete undo and redo for model manipulation and moves, including Ctrl+Z and Ctrl+Y.
+- [ ] **0.1.2:** When deleting faces, close the resulting hole with the minimum number of triangles needed.
+
 **Import**
 
 - [ ] Wrap a mesh that has large missing areas. *Now: every hole gets a flat or a pointed lid, whatever its size, and the widest one is shown.*
@@ -40,6 +50,7 @@ Where part of a feature exists, the line says what works now. Sections are not i
 
 ## 2. Windows, thrust ports and intakes
 
+- [ ] **0.1.2:** Treat intake covers as intakes in airflow and engine-flow calculations.
 - [ ] Coatings on the bars of an intake grid. *Now: bars are bare metal, or resistive with a resistance that changes through the depth.*
 - [ ] F-117 grid depth. *Now: the preset has the 1.5 cm spacing. Its 1 mm bars and 30 mm depth are assumptions, because no source gives them.*
 - [ ] See-through shells: the delay in the sheets, the echo of their far walls, and bounces between shell and contents. *Now: parts inside a cardboard or similar shell echo, less the loss on both ways.*
@@ -50,6 +61,7 @@ Where part of a feature exists, the line says what works now. Sections are not i
 
 ## 3. Layers and textures
 
+- [ ] **0.1.2:** Keep tile edits local until Apply; applying updates the complete layer stack at once. Mirror edits on an edge to the opposite edge so repeated tiles join smoothly.
 - [ ] Presets that are still missing, with the reason for each in [presets.csv](data/textures/presets.csv):
   - Cut-off pyramids of iron alloy in PLA: no material values
   - Chamber wedges: no spacing
@@ -69,6 +81,9 @@ Where part of a feature exists, the line says what works now. Sections are not i
 
 ## 5. Radar range and sensors
 
+- [ ] **0.1.2:** Keep placing the selected range object until the user chooses a different object type.
+- [ ] **0.1.2:** Let terrain downloads run while the wind tunnel is calculating, without making terrain editing unresponsive.
+- [ ] **0.1.2:** Before replacing terrain, offer to save the current map. Allow larger downloads spanning multiple grid squares; retain fetch-by-position settings and default the width to the full map surface.
 - [ ] Spinning parts of an object, such as rotor blades. *Now: whole objects spin, with their Doppler spread.*
 - [ ] Time for a defence to aim, fire and for its missile to fly there. *Now: an alert is answered at once, the worst case for the aircraft.*
 - [ ] Weapons firing together, or running out. *Now: each stands alone.*
@@ -156,6 +171,12 @@ For aircraft and radar. Sonar is left out.
 
 Air only, with no sonar, from a hover to Mach 2.3. Engine power, fuel and airflow inside the ducts are left out on purpose.
 
+**0.1.2 airflow and performance**
+
+- [ ] **0.1.2:** Provide an aerodynamic-only analysis that reports airflow forces and stability without requiring or including engine thrust.
+- [ ] **0.1.2:** Draw animated airflow lines from the calculated wind field.
+- [ ] **0.1.2:** Profile Quick and Fine runs, GPU use, and terrain interaction while a run is active; optimize measured bottlenecks. Consider an optional compiled backend (including Rust) only if benchmarks show it is worthwhile.
+
 **Accuracy.** How our methods differ from other programs, with the tests behind each item, is in [PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md#wind-tunnel-how-other-programs-differ). Largest effect first.
 
 - [ ] Detailed method: correct the pressure at curved walls (Dadone and Grossman 1994). *Now: the wall acts as a flat mirror. On a NACA 0012 section this costs 4 to 9% of the lift, depending on cell size. It is the likely main reason unswept wings read low, but the fix has been tried in 2D only.*
@@ -189,6 +210,12 @@ Air only, with no sonar, from a hover to Mach 2.3. Engine power, fuel and airflo
 - The lift shown on the model adds up to the total lift.
 
 ## 11. Control surfaces and flight control
+
+**0.1.2 mass properties and flow outlets**
+
+- [ ] **0.1.2:** Unless the user sets a centre of gravity, calculate it assuming uniform density by volume. Show clearly whether the displayed value is the default or a user-adjusted value.
+- [ ] **0.1.2:** Separate controllable thrusters from residual exhaust. Thrusters direct or vary exit flow to add or remove lift; the exhaust outlet carries intake flow not routed through thrusters.
+- [ ] **0.1.2:** Show thrust and exhaust directions separately, and highlight the specific thruster when its settings are edited.
 
 **Control surfaces.** *Now: faces marked in the Model tab become a control surface, with their front edge as the hinge. Both airflow methods and the echo turn them, and the saved model stays as it is.*
 
@@ -280,12 +307,6 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 - [ ] Check the water ratings against product data. They are starting assumptions, and sonar refuses to run on an outer layer that is not rated waterproof
 
 ## 14. Checks not yet done
-
-**Before the next release**
-
-- [ ] Run the whole test suite. *Now: only the tests for shapes, groups, choosing in the Model tab, hinges and the quick method have been run since the Model tab changed. Those passed.*
-- [ ] Build the program again and run its self-check
-- [ ] Then remove passed tests of features that did not change, and keep a zipped copy
 
 | Check | Compare with |
 |---|---|

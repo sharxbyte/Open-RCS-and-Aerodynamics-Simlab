@@ -313,17 +313,18 @@ def nose_study(P, chord, f, pol="V", re=6e6, mach=.2, radii=None, progress=None,
 # ---------------------------------------------------------------- flight
 
 def fly(m, o, kind, curve=None, progress=None, stop=None, mats=None):
-    """Flight figures. kind: powered, gliding or hover. o as in run, with ground for the height above the ground in a hover."""
+    """Flight figures. kind: aerodynamics, powered, gliding or hover."""
     s = flight.settings(m)
-    if s["mass"] <= 0:
+    if kind != "aerodynamics" and s["mass"] <= 0:
         raise ValueError("Type the mass first")
+    cg = flight.centre_of_gravity(m, s["cg"])
     air = W.atmosphere(o["height"], o.get("warmer", 0.0))
     V, F = outside(m)
     if kind == "hover":
         j = thrust.balance(m, o["height"], 0.0, o.get("warmer", 0.0))
         b = dressed(m, W.prepare(V, F, 600), .2, o["height"], o.get("warmer", 0.0), mats)
-        h = flight.hover(m, s["mass"], s["cg"], b.centre, j, o["ground"])
-        low = [flight.hover(m, s["mass"], s["cg"], b.centre, j, g) for g in np.linspace(.2, 6, 13) * b.chord]
+        h = flight.hover(m, s["mass"], cg, b.centre, j, o["ground"])
+        low = [flight.hover(m, s["mass"], cg, b.centre, j, g) for g in np.linspace(.2, 6, 13) * b.chord]
         t = flight.table(b, min(.2, W.QUICK_MACH), s["controls"], o["height"], progress, stop)
         c = flight.transition(t, s["mass"], air, j) if j["rows"] else None
         return dict(kind=kind, limit=j["limit"], share=j["share"], rows=_rows(j), weight=h["weight"], lift=h["lift"], change=h["change"], how=h["how"], ok=h["ok"],
@@ -342,14 +343,17 @@ def fly(m, o, kind, curve=None, progress=None, stop=None, mats=None):
         if s["controls"]:
             notes.append("The effect of the control surfaces is taken from Mach 0.7, the fastest the quick method reaches. It is weaker in supersonic flight")
     notes += t.note
-    stable = flight.margin(t, s["cg"])
+    stable = flight.margin(t, cg)
+    if kind == "aerodynamics":
+        lift, drag, pitch = t.at(o["alpha"])
+        return dict(kind=kind, notes=notes, stable=stable, lift=float(lift), drag=float(drag), pitch=float(pitch))
     if kind == "gliding":
-        g = flight.gliding(t, s["mass"], s["cg"], air)
+        g = flight.gliding(t, s["mass"], cg, air)
         if not g["held"]:
             notes.append("The controls cannot hold the nose at these angles, so the figures assume that something does")
         return dict(kind=kind, notes=notes, stable=stable, **{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in g.items()})
     j = thrust.balance(m, o["height"], mach, o.get("warmer", 0.0))
-    p = flight.powered(t, s["mass"], s["cg"], air, j)
+    p = flight.powered(t, s["mass"], cg, air, j)
     return dict(kind=kind, notes=notes, stable=stable, limit=j["limit"], share=j["share"], rows=_rows(j), intakes=j["intakes"], level=dict(p["level"].__dict__), climb=p["climb"], turn=p["turn"],
                 ram=j["ram"], gross=j["gross"])
 
@@ -381,9 +385,10 @@ def envelope(m, height, progress=None, stop=None, machs=ENVELOPE, mats=None):
     s = flight.settings(m)
     if s["mass"] <= 0:
         raise ValueError("Type the mass first")
+    cg = flight.centre_of_gravity(m, s["cg"])
     b = W.prepare(*outside(m), W.PANELS["Quick"])
     tables = [flight.table(dressed(m, b, x, height, 0.0, mats), x, s["controls"], height, lambda q, i=i: progress and progress((i + q) / len(machs)), stop, (-4.0, 0.0, 4.0, 8.0, 14.0, 20.0, 25.0))
               for i, x in enumerate(machs)]
-    e = flight.envelope(tables, s["mass"], s["cg"], lambda x: thrust.balance(m, height, x), height)
-    e["hover"] = flight.hover(m, s["mass"], s["cg"], b.centre, thrust.balance(m, height), 100 * b.chord)["ok"]
+    e = flight.envelope(tables, s["mass"], cg, lambda x: thrust.balance(m, height, x), height)
+    e["hover"] = flight.hover(m, s["mass"], cg, b.centre, thrust.balance(m, height), 100 * b.chord)["ok"]
     return e
