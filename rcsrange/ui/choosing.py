@@ -8,9 +8,10 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QInputDialog, QMenu, QTreeWidget, QTreeWidgetItem
 
 from .. import parts as G
-from ..model import delete_faces, extrude, merge_nodes, round_some
+from ..model import delete_faces, extrude, face_geometry, merge_nodes, round_some
 from ..stack import LEFT_OUT, PARTS
 from . import keys
+from .dialogs import SweepDialog
 from .widgets import Choice, button, label, row
 
 SHAPES = ("Rectangle", "Oval", "Lasso")
@@ -156,8 +157,24 @@ class Choosing:
             t.win.message(f"Merged into {'one flat face' if len(G.patches_of(t.m, self.faces())) and G.patches_of(t.m, self.faces()).max() == 0 else 'flat faces'}. "
                           f"Nodes moved by up to {got[-1][1] * 1000:.3g} mm")
 
-    def extrude(self, h):
-        self.tab.edit("Extrude", lambda m, n, q, _: extrude(m, q, h), faces=self.faces())
+    def extrude(self, h, way=None, faces=None):
+        self.tab.edit("Extrude", lambda m, n, q, _: extrude(m, q, h, way), faces=self.faces() if faces is None else faces)
+
+    def ask_extrude(self, h=None):
+        """Ask which way and how far, then extrude the chosen faces."""
+        t, m, f = self.tab, self.tab.m, self.faces()
+        if not len(f):
+            return
+        n, name, s = None, "Straight out of the chosen faces", t.op.cut_from(f)
+        if s is not None:                              # the faces of a sketch: straight out of the face it began on
+            f, n, name = s["near"], s["n"], "Straight out of the face the sketch began on"
+        else:
+            _, k, a = face_geometry(m.V, m.F[f])
+            n = (k * a[:, None]).sum(0)
+            n = n / max(np.linalg.norm(n), 1e-300)
+        d = SweepDialog(t, n, name, m.size(), m.size() * .1 if h is None else h)
+        if d.exec() and t.m is m:
+            self.extrude(d.distance(), None if s is None and d.way.value() is None else d.direction(), f)
 
     def delete(self):
         self.tab.edit("Delete faces", lambda m, n, q, _: delete_faces(m, q), faces=self.faces())
@@ -197,6 +214,8 @@ class Choosing:
             return a
         if t.op.sketch is not None:
             put(M, "Finish the outline", t.op.finish)
+            if t.op.can_sweep():
+                put(M, "Extrude or cut…", t.op.sweep)
             put(M, "Cancel the outline", lambda: t.op.finish(False))
             return M
         some = bool(len(t.picked_nodes()))
@@ -236,7 +255,7 @@ class Choosing:
             if shape:
                 M.addSeparator()
                 put(M, "Merge into one flat face", self.merge)
-                put(M, "Extrude…", lambda: self.number("Extrude", "Distance in mm", m.size() * .1, self.extrude))
+                put(M, "Extrude…", self.ask_extrude)
                 put(M, "Delete faces\t" + keys.key("delete"), self.delete)
         if some and shape:
             s = t.picked_nodes()

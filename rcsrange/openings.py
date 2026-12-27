@@ -16,7 +16,7 @@ import trimesh
 from . import cad
 from .grid import Grid
 from .materials import AIR, PEC
-from .model import Model, Surface, _parent_faces, _pieces, both_faces, enclosed, face_geometry, pieces, refine, reflect, solid_of, whole_parts
+from .model import Model, Surface, _parent_faces, _pieces, _resolid, both_faces, enclosed, face_geometry, pieces, refine, reflect, solid_of, whole_parts
 from .model import scaled as scaled_body, turned as turned_body
 from .stack import LEFT_OUT, Layer, Stack
 
@@ -27,6 +27,7 @@ OUTLINES = ("Rectangle", "Circle", "Polygon", "Free curve")
 ENGINE_DB = -15.0                  # engine face against flat metal, see docs/PROGRAM_NOTES.md
 DEEP = 4.0                         # depth of an intake in widths, when none is typed
 FINE = 8                           # pieces across a duct
+NUDGE = ((0, 0), (2.3e-4, 1.7e-4), (-3.1e-4, 2.9e-4), (4.3e-4, -5.3e-4), (-6.1e-4, -4.7e-4), (7.1e-4, 6.7e-4))    # shares of an outline's width
 MINE = "That belongs to an opening. Change the opening in its own settings"
 
 
@@ -660,18 +661,119 @@ def imprint(m: Model, f):
     f, got = {**f, "kind": "Window"}, []
 
     def draw(b, *_):
-        x, put = b, apply if b.cad else _drape
-        for c, g in ((0, f), (8, mirrored(b, f))):
-            x = x if g is None else put(x, g, c)
-        if b.mesh().is_watertight and not x.mesh().is_watertight:
-            raise ValueError("The outline could not be drawn cleanly. Move its points a little")
-        got.append((x, x.opens >= 0))
-        return replace(x, opens=np.full(len(x.F), -1))
+        put, closed, (at, u, v, _) = apply if b.cad else _drape, b.mesh().is_watertight, frame(f)
+        for i, j in NUDGE[:1] if b.cad else NUDGE:     # an outline that almost follows the mesh's own edges leaves slits: beside them it does not
+            x, k = b, {**f, "at": (at + width(f) * (i * u + j * v)).tolist()}
+            for c, g in ((0, k), (8, mirrored(b, k))):
+                x = x if g is None else put(x, g, c)
+            if not closed or x.mesh().is_watertight:
+                got.append((x, x.opens >= 0))
+                return replace(x, opens=np.full(len(x.F), -1))
+        raise ValueError("The outline could not be drawn cleanly. Move its points a little")
     new = through(m, draw)
     x, on = got[0]
     if m.bare is not None:                             # the openings were cut again, so the faces have new numbers
         on = on[nearest(x, new)] & (new.opens < 0)
     return new, np.nonzero(on)[0]
+
+
+def sweep(m: Model, f, vec, take=False):
+    """Carry a flat outline along a vector, and add the space it passes through to the model, or take it away.
+
+    The outline may reach past the model. With symmetry on, the other side changes too."""
+    P, vec = ring(f), np.asarray(vec, float)
+    if np.linalg.norm(vec) < 1e-9 * m.size():
+        raise ValueError("Type a distance other than 0")
+    if abs(unit(vec) @ frame(f)[3]) < .02:
+        raise ValueError("That direction runs along the sketch, so it makes no volume. Choose another direction")
+    back = 1e-5 * m.size() * unit(vec)                 # starts just behind the plane, so that it never only touches the surface
+
+    def tool(b, X, v):
+        T = _cap(P)
+        V, k, i = np.vstack([X, X + v]), len(X), np.arange(len(X))
+        j = np.roll(i, -1)
+        t = trimesh.Trimesh(V, np.vstack([T[:, ::-1], T + k, np.c_[i, j, j + k], np.c_[i, j + k, i + k]]), process=False)
+        if t.volume < 0:
+            t.invert()
+        return t
+
+    def solid(b, X, v):
+        X = X / b.cad["scale"] + b.cad["shift"]
+        if f["outline"] == "Circle":
+            c = X.mean(0)
+            face = cad.disc(c, unit(np.cross(X[0] - c, X[len(X) // 4] - c)), float(np.linalg.norm(X[0] - c)))
+        else:
+            face = cad.curve_face(X) if f["outline"] == "Free curve" else cad.polygon([X])
+        return cad.prism(face, v / b.cad["scale"])
+
+    def go(b, *_):
+        old = b.mesh()
+        if not old.is_volume:
+            raise ValueError("Only a closed shape can be extruded into or cut. Try Repair first")
+        X, v = lift(f, P) - back, vec + back
+        runs = [(X, v)] + ([(reflect(b.mirror, X), reflect(b.mirror, v, True))] if b.mirror is not None else [])
+        if b.cad:
+            shape, tools = solid_of(b), [solid(b, *r) for r in runs]
+            shape = cad.cut(shape, tools) if take else cad.fuse([shape, *tools])
+            if not cad.solids(shape):
+                raise ValueError("That would remove the whole model")
+            new = _resolid(b, shape)
+            volume = new.mesh().volume
+        else:
+            t = (trimesh.boolean.difference if take else trimesh.boolean.union)([old, *(tool(b, *r) for r in runs)], engine="manifold")
+            if not len(t.faces):
+                raise ValueError("That would remove the whole model")
+            volume = t.volume
+        if abs(volume - old.volume) <= 4 * area(P) * np.linalg.norm(back):      # no more than the bit behind the plane
+            raise ValueError("The cut does not meet the model. Try the other direction, or a longer distance" if take else
+                             "That lies wholly inside the model, so nothing was added. Try the other direction, or a longer distance")
+        if b.cad:
+            return new
+        from scipy.spatial import cKDTree
+        V, F = np.asarray(t.vertices, float), np.asarray(t.faces, int)
+        d, i = cKDTree(b.V).query(V)
+        return b.edited(V=V, F=F, locked=b.locked[i] & (d < 1e-6 * b.size()), **b.of(nearest(b, Model(0, "", V, F))))
+    return through(m, go)
+
+
+def _cap(P):
+    """Triangles that fill a closed outline."""
+    from manifold3d import triangulate
+    return np.asarray(triangulate([P / float(np.ptp(P, axis=0).max())], 1e-9), int)
+
+
+def splice(P, S, reach):
+    """Where a drawn line joins an outline, both as seen on the screen: the new order of the points, with the line's numbered after the outline's.
+
+    The line starts from the nearest point of the outline. If it ends within reach of another one, it takes the place of
+    the shorter way between the two. Otherwise it is a detour between the point it starts from and a neighbour."""
+    P, S = np.asarray(P, float), np.asarray(S, float)
+    n, new = len(P), len(P) + np.arange(len(S))
+    if n == 0:
+        return new
+    to = lambda a, b: np.linalg.norm(a - b, axis=-1)
+    i, j = int(np.argmin(to(P, S[0]))), int(np.argmin(to(P, S[-1])))
+    if i != j and to(P[j], S[-1]) < reach:
+        there, back = (np.arange(a, a + (b - a) % n + 1) % n for a, b in ((i, j), (j, i)))
+        long = lambda k: to(P[k[1:]], P[k[:-1]]).sum()
+        out = np.r_[back, new] if long(there) <= long(back) else np.r_[there, new[::-1]]
+        return np.roll(out, -int(np.argmin(out)))      # an old point stays first
+    k = np.arange(n)
+    after, before = np.r_[k[:i + 1], new, k[i + 1:]], np.r_[k[:i], new[::-1], k[i:]]
+    if i == 0:
+        before = np.r_[k, new[::-1]]                   # the same ring, with the old first point still first
+    first = i == n - 1 or i > 0 and to(P[i + 1], S[-1]) <= to(P[i - 1], S[-1])
+    ways, Q = (after, before) if first else (before, after), np.vstack([P, S])
+    return ways[1] if _crosses(Q[ways[0]]) and not _crosses(Q[ways[1]]) else ways[0]
+
+
+def _crosses(P):
+    """Whether a closed outline crosses itself."""
+    a, b, n = P, np.roll(P, -1, 0), len(P)
+    turn = lambda p, q, r: (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0])
+    A, B, C, D = a[:, None], b[:, None], a[None], b[None]
+    hit = (turn(A, B, C) * turn(A, B, D) < 0) & (turn(C, D, A) * turn(C, D, B) < 0)
+    return bool(hit.any())
 
 
 def behind(m: Model):

@@ -25,6 +25,42 @@ def _ok(d, lay, text=None, fn=None):
     return go
 
 
+class SweepDialog(QDialog):
+    """Which way to extrude or cut, and how far.
+
+    n: the direction straight out of the faces or the sketch. normal: what that direction is called. size: of the model.
+    sketch: also asks whether material is added or cut away."""
+
+    def __init__(self, parent, n, normal, size, distance, sketch=False):
+        super().__init__(parent)
+        self.setWindowTitle("Extrude or cut" if sketch else "Extrude")
+        self.setMinimumWidth(480)                      # the longest direction fits
+        self.n, self.size = np.asarray(n, float), size
+        v = QVBoxLayout(self)
+        P = Panel()
+        v.addWidget(P)
+        self.what = P.field("Do", Choice([("Extrude: add material", False), ("Cut: take material away", True)], False, lambda take: self.all.setEnabled(take))) if sketch else None
+        self.way = P.field("Direction", Choice([(normal, None), ("Along the length, X", 0), ("Along the width, Y", 1), ("Along the height, Z", 2)]))
+        self.way.setToolTip("Extruding goes out from the face it starts on, and cutting goes in")
+        self.far = P.field("Distance", Number(distance, "mm", 1000, -1e7, 1e7, 3))
+        self.far.setToolTip("A distance below 0 goes the other way")
+        if sketch:
+            self.all = P.add(check("Cut all the way through", False, lambda on: self.far.setEnabled(not on)))
+            self.all.setEnabled(False)
+        _ok(self, v, "Do it" if sketch else "Extrude")
+
+    def take(self):
+        return self.what is not None and bool(self.what.value())
+
+    def direction(self):
+        """Out from the faces, along the direction chosen."""
+        k = self.way.value()
+        return self.n if k is None else np.eye(3)[k] * (-1 if self.n[k] < -1e-9 else 1)
+
+    def distance(self):
+        return 4 * self.size if self.take() and self.all.isChecked() else self.far.value() / 1000
+
+
 class MaterialDialog(QDialog):
     """Values of one material, starting from the one in use. 0 stands for unknown where the heading says so."""
     EXTRA = (("density", "Density", "kg/m³", 1, 25_000, 1), ("sound_speed", "Sound speed", "m/s", 1, 20_000, 1),

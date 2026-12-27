@@ -482,7 +482,7 @@ class ModelTab(QWidget):
         if m is None or self.tools.active():
             return
         if self.op.sketch is not None:
-            self.op.click(self.face_at(pt), pt)
+            self.op.point(pt)
             return
         self.sel.drop()
         area = bool(mods & Qt.KeyboardModifier.ShiftModifier)
@@ -999,7 +999,7 @@ class ModelTab(QWidget):
                 h = Number(m.size() * .1, "mm", 1000, -1e6, 1e6, 3)
                 P.field("Distance", h)
                 P.add(row(button("Merge faces", self.sel.merge, "Merge the selected faces into their average plane", primary=True),
-                          button("Extrude", lambda: self.sel.extrude(h.value() / 1000)),
+                          button("Extrude…", lambda: self.sel.ask_extrude(h.value() / 1000), "Asks which way: straight out of the faces, or along the length, width or height"),
                           button("Delete faces", self.delete)))
                 seam_tolerance = Number(self.seam_tolerance, "px", 1, 1, 80, 0,
                                         fn=lambda value: setattr(self, "seam_tolerance", value))

@@ -1605,16 +1605,19 @@ def delete_faces(m: Model, faces):
     return _compact(m, m.V, F, src, m.locked)
 
 
-def extrude(m: Model, faces, distance):
-    """Push faces out along their average normal, adding side walls."""
+def extrude(m: Model, faces, distance, way=None):
+    """Push faces out along a direction, adding side walls. way: the direction, or None for the faces' average normal."""
     faces = np.asarray(faces, int)
     t = m.V[m.F[faces]]
     n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]).sum(0)
     n = n / max(np.linalg.norm(n), 1e-15)
+    d = n if way is None else np.asarray(way, float) / np.linalg.norm(way)
+    if abs(d @ n) < .02:
+        raise ValueError("That direction runs along the faces, so nothing would be extruded. Choose another direction")
     if m.cad:
         try:
             p = solid_parts(m, faces)
-            shape = cad.pushed(solid_of(m), p, n * distance / m.cad["scale"])
+            shape = cad.pushed(solid_of(m), p, d * distance / m.cad["scale"])
             free = replace(m, locked=np.zeros(len(m.V), bool)) if not m.locked.any() else m
             new = _resolid(free, shape)
             if m.mirror is not None:                   # push the opposite faces too, unless these are their own image
@@ -1622,12 +1625,12 @@ def extrude(m: Model, faces, distance):
                 if not np.array_equal(np.unique(q), np.unique(faces)):
                     c = reflect(m.mirror, t.mean(1))
                     i = _faces_at(new, c, reflect(m.mirror, n, True))
-                    new = extrude(replace(new, mirror=None), whole_parts(new, i), distance)
+                    new = extrude(replace(new, mirror=None), whole_parts(new, i), distance, reflect(m.mirror, d, True))
             return replace(new, mirror=m.mirror)
         except cad.NotSolid:
             m = m.edited()
     if m.mirror is not None:
-        return _twin(m, lambda x: extrude(x, faces, distance), t.mean(1))
+        return _twin(m, lambda x: extrude(x, faces, distance, way), t.mean(1))
     f = m.F[faces]
     e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
     s = {tuple(x) for x in e}
@@ -1635,7 +1638,7 @@ def extrude(m: Model, faces, distance):
     used = np.unique(f)
     new = np.full(len(m.V), -1)
     new[used] = len(m.V) + np.arange(len(used))
-    V = np.vstack([m.V, m.V[used] + n * distance])
+    V = np.vstack([m.V, m.V[used] + d * distance])
     F = m.F.copy()
     closed = m.mesh().is_watertight
     F[faces] = new[f]

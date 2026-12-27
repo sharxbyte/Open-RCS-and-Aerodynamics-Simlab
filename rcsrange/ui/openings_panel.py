@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QInputDialog, QLineEdit
 from .. import openings as O, parts as G
 from ..grid import F117, Grid, response
 from ..model import face_geometry
+from .dialogs import SweepDialog
 from .widgets import Choice, Number, button, check, label, row
 
 
@@ -15,10 +16,14 @@ class Openings:
     """Belongs to the Model tab. sel: number of the opening being edited, or None. sketch: points clicked so far, or None.
 
     free: the kind of outline while the sketch is a new one for choosing faces, or None while it is an opening's outline.
-    past, future: the sketch before each change to it, and after each one undone, as (points, normals).
+    flat: whether a new sketch lies on one plane (the bounding box) or follows the faces under the mouse.
+    across: the axis that plane is square to, or None for the plane of the face the sketch began on.
+    plane: (point, normal) of the plane the open sketch lies on, or None while it follows the faces. out: normal of the face it began on.
+    past, future: the sketch before each change to it, and after each one undone, as (points, normals, plane).
     done: sketches already cut into a surface, so that undoing the cut opens them again.
     """
-    CUT = "Sketch on the surface"
+    CUT, ADDED, TAKEN = STEPS = "Sketch on the surface", "Extrude a sketch", "Cut a sketch"       # undoing one opens its sketch again
+    REACH = 40                                         # pixels from a point within which a drawn line ends at it
     PATCH = "Plain patch"
     WHAT = {"Plain patch, to extrude or give its own layers": PATCH, "Window": "Window", "Intake": "Intake", "Exhaust": "Exhaust", "Intake cover": "Intake cover"}
 
@@ -26,6 +31,7 @@ class Openings:
         self.tab, self.sel, self.sketch, self.at = tab, None, None, None
         self.kind, self.free, self.normals, self.what = O.KINDS[0], None, [], self.PATCH
         self.past, self.future, self.done, self.reopened, self.drag = [], [], [], False, None
+        self.flat, self.across, self.plane, self.out, self.cut = True, None, None, None, None
 
     # ------------------------------------------------------------ changes
     def put(self, name, features, sel):
@@ -78,25 +84,80 @@ class Openings:
 
     # ------------------------------------------------------------ clicking on the model
     def click(self, face, pt):
-        """A click on the surface. Returns True if it was used for a sketch."""
-        m = self.tab.m
-        if face is None:
-            self.at = None
-            return self.sketch is not None
-        x, n = self.on(face, pt)
-        if self.sketch is None:
-            self.at = face, x, n
-            if m.opens[face] >= 0:
-                self.sel = int(m.opens[face]) // 16
-            return False
+        """A click on the surface, with no sketch open."""
+        self.at = None
+        if face is not None:
+            self.at = face, *self.on(face, pt)
+            if self.tab.m.opens[face] >= 0:
+                self.sel = int(self.tab.m.opens[face]) // 16
+
+    def point(self, pt):
+        """A click while a sketch is open: its next point."""
         if self.two() and len(self.sketch) == 2:
             self.tab.win.message("Both points are set. Drag one to change the outline, or press Finish")
-            return True
+            return
+        plane = self.begin([pt])
+        got = self.under(pt, plane)
+        if got is None:
+            self.tab.win.message("Start on a face of the model" if not self.sketch else
+                                 "The sketch's plane is seen edge-on from here. Turn the view" if plane else "That is beside the model")
+            return
         self.mark()
-        self.sketch.append(x)
-        self.normals.append(n)
+        self.plane = plane
+        self.sketch.append(got[0])
+        self.normals.append(got[1])
         self.draw()
-        return True
+
+    # ------------------------------------------------------------ the plane of a sketch
+    def begin(self, pts):
+        """The plane the next points lie on, or None. The first point of a sketch that is on the model sets it."""
+        if self.sketch:
+            return self.plane
+        for p in pts:
+            f = self.tab.face_at(p)
+            if f is not None:
+                x, self.out = self.on(f, p)
+                return (x, self.square()) if self.flat and self.free is not None else None
+        return None
+
+    def square(self):
+        """Direction the sketch's plane faces, on the side of the face it began on."""
+        if self.across is None:
+            return self.out
+        return np.eye(3)[self.across] * (-1 if self.out[self.across] < -1e-9 else 1)
+
+    def under(self, pt, plane):
+        """(point, normal) of the sketch's plane, or of the surface, under a widget position. None where there is none."""
+        if plane is None:
+            f = self.tab.face_at(pt) if self.sketch or not self.flat or self.free is None else None
+            return None if f is None else self.on(f, pt)
+        (x, n), (o, d) = plane, self.tab.view.ray(pt)
+        if abs(d @ n) < .02:
+            return None
+        s = ((x - o) @ n) / (d @ n)
+        p = o + s * d
+        far = np.linalg.norm(p - x) > 10 * self.tab.m.size()
+        return None if s <= 0 or far else (p, n)
+
+    def lay(self, flat, across):
+        """Another choice of what the sketch lies on. Points already there stay where they are seen."""
+        old = self.flat, self.across
+        self.flat, self.across = flat, across
+        if self.sketch:
+            plane = (self.sketch[0], self.square()) if flat else None
+            if flat:
+                xy, ok = self.tab.view.project(np.array(self.sketch))
+                got = [self.under(QPointF(*map(float, p)), plane) for p in xy]
+                if not ok.all() or any(g is None for g in got):
+                    self.flat, self.across = old
+                    self.tab.win.message("That plane is seen edge-on from here. Turn the view first", "warn")
+                    self.tab.later()
+                    return
+            self.mark()
+            self.plane = plane
+            if flat:
+                self.sketch, self.normals = [g[0] for g in got], [g[1] for g in got]
+        self.tab.later()
 
     def on(self, face, pt):
         """(point, normal) of the surface under a widget position."""
@@ -112,7 +173,7 @@ class Openings:
     # ------------------------------------------------------------ changing the sketch
     def mark(self):
         """The sketch is about to change: one undo step."""
-        self.past.append((list(self.sketch), list(self.normals)))
+        self.past.append((list(self.sketch), list(self.normals), self.plane))
         self.future.clear()
         self.reopened = False
 
@@ -125,10 +186,19 @@ class Openings:
                 return False
             self.tab.win.message("Nothing left to undo in this sketch. Esc closes it" if back else "Nothing to redo in this sketch")
             return True
-        b.append((self.sketch, self.normals))
-        self.sketch, self.normals = a.pop()
+        b.append((self.sketch, self.normals, self.plane))
+        self.sketch, self.normals, self.plane = a.pop()
+        if self.sketch and self.free is not None:      # the choices shown follow the sketch
+            self.show_plane()
+            self.tab.later()
         self.draw()
         return True
+
+    def show_plane(self):
+        self.flat = self.plane is not None
+        if self.flat:
+            n = self.plane[1]
+            self.across = None if np.allclose(n, self.out) else int(np.argmax(np.abs(n)))
 
     def reopen(self):
         """After the cut was undone: the sketch it came from, to go on with."""
@@ -136,7 +206,8 @@ class Openings:
         e = next((e for e in reversed(self.done) if m is not None and e["V"] is m.V), None)
         if e is not None:
             self.sketch, self.normals, self.free, self.past = list(e["sketch"]), list(e["normals"]), e["free"], list(e["past"])
-            self.future, self.reopened, self.what = [], True, e["what"]
+            self.future, self.reopened, self.what, self.plane, self.out = [], True, e["what"], e["plane"], e["out"]
+            self.show_plane()
             self.tab.win.message("The sketch is open again. Undo takes back its last point, and points can be dragged")
             self.tab.refresh()
 
@@ -147,11 +218,12 @@ class Openings:
         P = np.array(self.sketch)
         xy, ok = self.tab.view.project(P)
         d = np.where(ok, np.hypot(xy[:, 0] - pt.x(), xy[:, 1] - pt.y()), 1e9)
-        d[~self.tab.seen(P)] = 1e9
-        return int(np.argmin(d)) if d.min() < 11 else None
+        if d.min() >= 11:
+            return None
+        return int(np.argmin(np.where(d < 11, d + 4 * ~self.tab.seen(P), 1e9)))    # covered points too, but one in sight wins
 
     def mouse(self, kind, pt, buttons, mods):
-        """Drags a sketch point over the surface. True while it has the mouse."""
+        """Drags a sketch point over the surface, or over the sketch's plane. True while it has the mouse."""
         if kind == "hover":
             i = self.near(pt)
             self.tab.view.remove("o_hot")
@@ -171,17 +243,17 @@ class Openings:
         g = self.drag
         if not g["moved"] and (pt - g["at"]).manhattanLength() < 4:
             return True
-        f = self.tab.face_at(pt)
-        if f is not None:                              # off the model it waits at the last place on it
+        at = self.under(pt, self.plane)
+        if at is not None:                             # off the model or the plane it waits at the last place on it
             if not g["moved"]:
                 self.mark()
                 g["moved"] = True
-            self.sketch[g["i"]], self.normals[g["i"]] = self.on(f, pt)
+            self.sketch[g["i"]], self.normals[g["i"]] = at
             self.draw()
         return True
 
     def drawn(self, loop):
-        """A line drawn freely over the model: its points are put down on the surface, after those already there."""
+        """A line drawn freely over the model: its points join those already there, at the point nearest to where it starts."""
         if self.two():
             if self.sketch:
                 self.tab.win.message("Drag one of the points to change the outline, or press Finish")
@@ -194,16 +266,18 @@ class Openings:
                 return
             t = np.linspace(0, s[-1], int(np.clip(s[-1] / 8, 2 if self.sketch else 8, 120)), endpoint=bool(self.sketch))
             at = np.stack([np.interp(t, s, way[:, i]) for i in (0, 1)], 1)
-        got = []
-        for p in at:
-            q = QPointF(*map(float, p))
-            f = self.tab.face_at(q)
-            if f is not None:
-                got.append(self.on(f, q))
+        at = [QPointF(*map(float, p)) for p in at]
+        plane = self.begin(at)
+        got = [(q, *g) for q in at if (g := self.under(q, plane)) is not None]
         if got:
+            xy = lambda P: self.tab.view.project(np.array(P))[0]
+            way = O.splice(xy(self.sketch) if self.sketch else np.zeros((0, 2)), [(q.x(), q.y()) for q, _, _ in got], self.REACH)
             self.mark()
-            self.sketch += [x for x, _ in got]
-            self.normals += [n for _, n in got]
+            self.plane = plane
+            P, N = self.sketch + [x for _, x, _ in got], self.normals + [n for _, _, n in got]
+            self.sketch, self.normals = [P[i] for i in way], [N[i] for i in way]
+        else:
+            self.tab.win.message("Start on a face of the model" if not self.sketch else "The line missed what the sketch lies on")
         self.tab.later()
 
     def ask(self, free):
@@ -215,7 +289,7 @@ class Openings:
     def start(self, free=None, what=PATCH):
         """free: the kind of outline, or None to draw the outline of the chosen opening. what: what its faces will be."""
         self.sketch, self.normals, self.free, self.what = [], [], free, what
-        self.past, self.future, self.reopened, self.drag = [], [], False, None
+        self.past, self.future, self.reopened, self.drag, self.plane, self.out = [], [], False, None, None, None
         self.tab.win.message({"Circle": "Click the middle of the circle, then a point on its rim. Then press Finish", "Rectangle": "Click two opposite corners. Then press Finish"}.get(
             free, "Click the corners of the outline on the model, in order, or draw it with the left button held down. Then press Finish"))
         self.tab.later()
@@ -232,6 +306,41 @@ class Openings:
             q = np.array([[a, b], [c, b], [c, d], [a, d]])
         return {**f, "outline": "Free curve" if self.free == "Free curve" and len(q) < 40 else "Polygon", "points": q.tolist()}
 
+    def can_sweep(self):
+        """Whether the open sketch can be extruded or cut as a flat shape."""
+        return self.sketch is not None and self.free is not None and self.flat and self.what == self.PATCH
+
+    def sweep(self):
+        """Ask which way and how far, then add the space the flat sketch passes through, or cut it away."""
+        t, m, pts = self.tab, self.tab.m, self.sketch
+        if len(pts) < (2 if self.two() else 3):
+            t.win.message(f"This outline needs at least {'two' if self.two() else 'three'} points", "warn")
+            return
+        n = self.plane[1]
+        d = SweepDialog(t, n, "Straight out of the face the sketch began on" if self.across is None else "Straight out of the sketch's plane",
+                        m.size(), m.size() * .1, True)
+        if not d.exec() or t.m is not m or self.sketch is not pts:
+            return
+        take, self.sketch = d.take(), None
+        t.do(self.TAKEN if take else self.ADDED,
+             lambda x: O.sweep(x, self.outline(pts), d.direction() * d.distance() * (-1 if take else 1), take))
+        if t.m is m:                                   # it could not be done: the sketch stays, to be changed
+            self.sketch = pts
+        else:
+            self.keep(m, pts)
+            self.free = self.sel = None
+        t.later()
+
+    def keep(self, before, pts):
+        """Remember a sketch that was used, so that undo opens it again."""
+        self.done = [e for e in self.done if e["V"] is not before.V][-30:] + [
+            dict(V=before.V, sketch=pts, normals=self.normals, free=self.free, past=self.past, what=self.what, plane=self.plane, out=self.out)]
+
+    def cut_from(self, faces):
+        """If these are the faces of the last sketch: dict(near: those on its own side, n: direction of the face it began on)."""
+        c = self.cut
+        return c if c is not None and c["V"] is self.tab.m.V and np.array_equal(c["all"], faces) else None
+
     def finish(self, use=True):
         pts, self.sketch = self.sketch, None
         if self.free is not None:
@@ -246,6 +355,7 @@ class Openings:
                         new = G.mark(new, on, self.what)
                     new = G.group(new, on, G.named("Sketch" if self.what == self.PATCH else self.what, (g["name"] for g in new.groups)))
                     got.append(G.both_faces(new, on))  # the other side of a symmetrical craft too
+                    got.append(self.own_side(new, on, pts))
                     return new
                 before = self.tab.m
                 self.tab.do(self.CUT, cut)
@@ -254,8 +364,8 @@ class Openings:
                     self.tab.later()
                     return
                 else:
-                    self.done = [e for e in self.done if e["V"] is not before.V][-30:] + [
-                        dict(V=before.V, sketch=pts, normals=self.normals, free=self.free, past=self.past, what=self.what)]
+                    self.keep(before, pts)
+                    self.cut = dict(V=self.tab.m.V, all=np.unique(got[0]), near=got[1], n=self.out)
                     self.tab.mode, self.sel = "Face", None
                     self.tab.faces = set(map(int, got[0]))
                     self.tab.win.message(f"The sketch is chosen, and is the group “{self.tab.m.groups[-1]['name']}”. Extrude it, or give it layers")
@@ -270,6 +380,16 @@ class Openings:
             self.change("Draw outline", points=[[float(a), float(b)] for a, b in q])
         self.tab.later()
 
+    def own_side(self, m, faces, pts):
+        """The faces a sketch made on its own side of a symmetrical model, without their mirror image."""
+        faces = np.asarray(faces, int)
+        f = self.outline(pts)
+        if O.mirrored(m, f) is None:
+            return faces
+        h = lambda X: X @ np.asarray(m.mirror[:3]) - m.mirror[3]
+        on = h(m.V[m.F[faces]].mean(1)) * h(np.asarray(f["at"], float)) > 0
+        return faces[on] if on.any() else faces
+
     def draw(self):
         """The points of a sketch, and the outline of the chosen opening."""
         v, m = self.tab.view, self.tab.m
@@ -278,6 +398,13 @@ class Openings:
             return
         if self.sketch:
             P = np.array(self.sketch)
+            if self.plane is not None:                 # the box: the part of the plane round the sketch
+                g = O.new_feature("Window", *self.plane)
+                q, _ = O.flat(g, P)
+                lo, hi = q.min(0), q.max(0)
+                room = .1 * float((hi - lo).max()) + .02 * m.size()
+                (a, b), (c, d) = lo - room, hi + room
+                v.lines("o_box", O.lift(g, np.array([[a, b], [c, b], [c, d], [a, d]])), np.array([[0, 1], [1, 2], [2, 3], [3, 0]]), "muted", 1.5, front=True)
             v.points("o_pts", P, "weak", 11)
             i = np.arange(len(P))
             if len(P) > 1:
@@ -314,7 +441,15 @@ class Openings:
             P.add(label(("Click the middle, then a point on the rim." if self.free == "Circle" else "Click two opposite corners." if self.free == "Rectangle" else
                          "Click the corners in order, or draw the outline with the left button held down.") +
                         " Drag a point to move it. Ctrl+Z takes back the last change.", "muted"))
-            P.add(row(button("Finish", self.finish, primary=True), button("Cancel", lambda: self.finish(False))))
+            P.field("Draw on", Choice([("Bounding box: one flat plane", True), ("The faces under the mouse", False)], self.flat,
+                                      lambda v: self.lay(v, self.across))).setToolTip(
+                "Bounding box: every point stays on one plane, also beside the model.\nThe faces under the mouse: every point lies on the surface you click")
+            if self.flat:
+                P.field("Plane", Choice([("Of the face it began on", None), ("Across the length, X", 0), ("Across the width, Y", 1), ("Across the height, Z", 2)],
+                                        self.across, lambda v: self.lay(True, v))).setToolTip("The plane goes through the first point of the sketch")
+            P.add(row(button("Finish", self.finish, "The faces inside the outline become a group of their own", primary=True),
+                      *([button("Extrude or cut…", self.sweep, "Asks which way and how far, then adds the outline's shape to the model or cuts it away")] if self.can_sweep() else []),
+                      button("Cancel", lambda: self.finish(False))))
             return
         P.add(row(*(button(k, lambda k=k: self.ask(k), "Asks what you are sketching, then you draw this outline on the model. The faces inside it become a group of their own") for k in O.OUTLINES[::-1])))
         self.leaving(P)

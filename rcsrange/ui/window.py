@@ -348,7 +348,7 @@ class Window(QMainWindow):
         """An open sketch or stack draft in the Model tab takes its own steps back first, before the project's history."""
         if self.page() is self.model_tab and self.model_tab.own_step(True):
             return
-        if self._swap(self.undo_, self.redo_, "undo") == self.model_tab.op.CUT:
+        if self._swap(self.undo_, self.redo_, "undo") in self.model_tab.op.STEPS:
             self.model_tab.op.reopen()
 
     def redo(self):
