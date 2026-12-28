@@ -1,6 +1,8 @@
 """Windows, thrust ports and intakes in the Shape panel: adding, listing, editing and sketching them."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtWidgets import QInputDialog, QLineEdit
@@ -8,7 +10,8 @@ from PySide6.QtWidgets import QInputDialog, QLineEdit
 from .. import openings as O, parts as G
 from ..grid import F117, Grid, response
 from ..model import face_geometry
-from .dialogs import SweepDialog
+from ..panels import cover
+from .dialogs import CoverDialog, SweepDialog
 from .widgets import Choice, Number, button, check, label, row
 
 
@@ -22,7 +25,7 @@ class Openings:
     past, future: the sketch before each change to it, and after each one undone, as (points, normals, plane).
     done: sketches already cut into a surface, so that undoing the cut opens them again.
     """
-    CUT, ADDED, TAKEN = STEPS = "Sketch on the surface", "Extrude a sketch", "Cut a sketch"       # undoing one opens its sketch again
+    CUT, ADDED, TAKEN, COVER = STEPS = "Sketch on the surface", "Extrude a sketch", "Cut a sketch", "Cover with a panel"       # undoing one opens its sketch again
     REACH = 40                                         # pixels from a point within which a drawn line ends at it
     PATCH = "Plain patch"
     WHAT = {"Plain patch, to extrude or give its own layers": PATCH, "Window": "Window", "Intake": "Intake", "Exhaust": "Exhaust", "Intake cover": "Intake cover"}
@@ -331,6 +334,35 @@ class Openings:
             self.free = self.sel = None
         t.later()
 
+    def cover(self):
+        """Ask for the thickness, then add a panel with the sketch as its rim, such as the glass of a windscreen."""
+        t, m, pts = self.tab, self.tab.m, self.sketch
+        if len(pts) < (2 if self.two() else 3):
+            t.win.message(f"This outline needs at least {'two' if self.two() else 'three'} points", "warn")
+            return
+        d = CoverDialog(t, max(1e-3, 5e-4 * m.size()))
+        if not d.exec() or t.m is not m or self.sketch is not pts:
+            return
+        P, up, what, got = self.shape(np.array(pts)) if self.two() else np.array(pts), np.sum(self.normals, 0), d.what.value(), []
+
+        def add(b, *_):
+            new, on = cover(b, P, up, d.thick.value() / 1000, d.bulge.value() / 1000, d.side.value(), d.smooth.isChecked())
+            one = replace(new, mirror=None)            # both sides are there already
+            one = G.mark(one, on, what)
+            got.append(on)
+            return replace(G.group(one, on, G.named("Glass" if what == "Window" else "Panel", (g["name"] for g in one.groups))), mirror=b.mirror)
+        self.sketch = None
+        t.do(self.COVER, lambda x: O.through(x, add))
+        if t.m is m:
+            self.sketch = pts
+        else:
+            self.keep(m, pts)
+            self.free = self.sel = None
+            if t.m.bare is None:
+                t.mode, t.faces = "Face", set(map(int, got[0]))
+            t.win.message("The panel is a part of its own, and is chosen. Choose Edge to round or chamfer its rim")
+        t.later()
+
     def keep(self, before, pts):
         """Remember a sketch that was used, so that undo opens it again."""
         self.done = [e for e in self.done if e["V"] is not before.V][-30:] + [
@@ -450,6 +482,8 @@ class Openings:
             P.add(row(button("Finish", self.finish, "The faces inside the outline become a group of their own", primary=True),
                       *([button("Extrude or cut…", self.sweep, "Asks which way and how far, then adds the outline's shape to the model or cuts it away")] if self.can_sweep() else []),
                       button("Cancel", lambda: self.finish(False))))
+            P.add(button("Cover with a panel…", self.cover, "Adds a curved panel with a thickness and this outline as its rim, such as the glass of a windscreen.\n"
+                         "Choose “The faces under the mouse” above, so that the points lie on the frame"))
             return
         P.add(row(*(button(k, lambda k=k: self.ask(k), "Asks what you are sketching, then you draw this outline on the model. The faces inside it become a group of their own") for k in O.OUTLINES[::-1])))
         self.leaving(P)

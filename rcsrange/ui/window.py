@@ -26,7 +26,13 @@ DONATE = "https://paypal.me/sharxbyte"
 FILTER = "Test range projects (*.rcsproj)"
 
 
+CLOSING = 10                             # seconds the program may take to end once its window has closed
+
+
 class Window(QMainWindow):
+    alone = False                        # the program ends with this window (set by run)
+    own_copy = False                     # whether the spare copy of unsaved work is this window's, to replace or delete
+
     def __init__(self, project=None, path=None, settings=None):
         super().__init__()
         self.setWindowIcon(QIcon(str(data_dir() / "icon.ico")))
@@ -554,15 +560,20 @@ class Window(QMainWindow):
             self.collect_view()
             try:
                 self.p.save(self.copy_path())
+                self.own_copy = True
             except OSError:
                 pass                                  # a missing spare copy must not interrupt work
 
     def drop_copy(self):
-        self.copy_path().unlink(missing_ok=True)
+        """Delete the spare copy, unless another window or an earlier run left it: that may be someone's only copy (2026-12-27)."""
+        if self.own_copy:
+            self.copy_path().unlink(missing_ok=True)
+            self.own_copy = False
 
     def offer_copy(self):
         if not self.copy_path().exists():
             return
+        self.own_copy = True                           # the user is asked about it here
         b = QMessageBox.StandardButton
         if QMessageBox.question(self, "Unsaved work", "The program closed with unsaved work last time. Open it?", b.Yes | b.No) == b.Yes:
             try:
@@ -589,11 +600,16 @@ class Window(QMainWindow):
     def closeEvent(self, e):
         if self.may_leave():
             self.drop_copy()
+            self.settings.sync()
+            if self.alone:
+                procs.leave_within(CLOSING)  # nothing below may keep the program running
             procs.end_all()                  # helpers and solvers still running, before anything waits for them
             self.model_tab.tools.wait()
             for w in (self.range_tab.view, self.model_tab.view, self.model_tab.sandwich, self.wind_tab.view, self.report_tab.view, self.radar_tab.view):
                 w.Finalize()
             e.accept()
+            if self.alone:
+                QApplication.exit(0)         # also when another window is still open
         else:
             e.ignore()
 
@@ -603,12 +619,17 @@ def run(path=None):
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
     w = Window()
+    w.alone = True
     w.showMaximized()                    # the whole screen it opens on, up to the taskbar wherever it sits (ROADMAP 0.5);
     if path:                             # Windows keeps a maximised window to the work area as the taskbar moves or hides
         w.open(path)
     else:
         w.offer_copy()
+    code = 1
     try:
-        return app.exec()
+        code = app.exec()
     finally:
-        procs.end_all(final=True)        # also what a calculation started after the window had closed
+        try:
+            procs.end_all(final=True)    # also what a calculation started after the window had closed
+        finally:
+            procs.leave(code)            # not a normal return: Python would wait for every busy thread

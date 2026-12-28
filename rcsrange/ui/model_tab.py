@@ -993,7 +993,9 @@ class ModelTab(QWidget):
                 rr = Number(m.size() * .02, "mm", 1000, 1e-3, 1e6, 3)
                 P.add(row(button("Round edge" if self.mode == "Edge" else "Round corner",
                                  lambda: self.sel.round(rr.value() / 1000),
-                                 "Gives only the selection this radius. Inside edges are filled"), rr))
+                                 "Gives only the selection this radius. Inside edges are filled"),
+                          *([button("Chamfer edge", lambda: self.sel.round(rr.value() / 1000, True),
+                                    "Cuts the chosen edges off flat, this far from the edge on both faces")] if self.mode == "Edge" else []), rr))
             if self.faces:
                 self.sel.kind_field(P)
                 h = Number(m.size() * .1, "mm", 1000, -1e6, 1e6, 3)
@@ -1001,6 +1003,10 @@ class ModelTab(QWidget):
                 P.add(row(button("Merge faces", self.sel.merge, "Merge the selected faces into their average plane", primary=True),
                           button("Extrude…", lambda: self.sel.ask_extrude(h.value() / 1000), "Asks which way: straight out of the faces, or along the length, width or height"),
                           button("Delete faces", self.delete)))
+                P.add(row(button("Delete and close…", self.sel.delete_and_close,
+                                 "Deletes the chosen faces and closes the holes they leave, such as where landing gear stuck out. "
+                                 "Asks whether to follow the shape round them, and what to do behind the new skin"),
+                          button("Loft…", self.sel.ask_loft, "Joins two separate areas of chosen faces by a skin between their rims")))
                 seam_tolerance = Number(self.seam_tolerance, "px", 1, 1, 80, 0,
                                         fn=lambda value: setattr(self, "seam_tolerance", value))
                 smooth_seam = check("Smooth path", self.seam_smooth, lambda on: setattr(self, "seam_smooth", on),

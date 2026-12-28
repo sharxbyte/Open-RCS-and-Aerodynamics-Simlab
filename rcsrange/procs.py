@@ -1,7 +1,7 @@
 """Every process the program starts, so that none outlives it (user, 2026-12-15; a helper of 0.1.6.5 once kept 2.4 GB
 after its window had closed).
 
-Processes are started only through this module, which keeps them on one list until they end. Three safeguards, none of
+Processes are started only through this module, which keeps them on one list until they end. The safeguards, none of
 which needs the others:
 
 - end_all(), called when the window closes, kills everything on the list and whatever those processes started.
@@ -10,6 +10,8 @@ which needs the others:
 - On Windows every process is put in a job object, which Windows empties when the main process ends, however it ends.
   This covers the outside solvers, which cannot watch for us. Only processes started here go in, so a browser or a folder
   the user opens from the program stays open.
+- leave() ends the main process itself, and leave_within() does so if closing takes too long. Python would otherwise wait
+  for every thread that is still busy: 0.1.8.1 once stayed for hours after its window had closed (2026-12-27).
 
 A solver inside WSL is a Linux process that none of this reaches: solvers.Wsl gives it a guard of its own.
 """
@@ -124,6 +126,29 @@ def end_all(final=False):
         left = running()
     for p in left:
         kill(p)
+
+
+def leave(code=0):
+    """End this process now, without waiting for its threads. Everything worth keeping must be saved before."""
+    for f in (sys.stdout, sys.stderr):
+        try:
+            if f is not None:
+                f.flush()
+        except (OSError, ValueError):                             # the terminal it wrote to has gone
+            pass
+    if sys.platform == "win32":                                   # os._exit still runs every library's own ending, which can hang
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        k.TerminateProcess(k.GetCurrentProcess(), code)
+    os._exit(code)
+
+
+def leave_within(seconds):
+    """leave() after this many seconds, if the program has not ended by itself."""
+    t = threading.Timer(seconds, leave)
+    t.daemon = True
+    t.start()
 
 
 # ---------------------------------------------------------------- our own helpers

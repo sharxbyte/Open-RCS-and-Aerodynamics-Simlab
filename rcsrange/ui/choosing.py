@@ -7,11 +7,13 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QInputDialog, QMenu, QTreeWidget, QTreeWidgetItem
 
-from .. import parts as G
+from .. import heal, parts as G
 from ..model import delete_faces, extrude, face_geometry, merge_nodes, round_some
+from ..openings import through
+from ..panels import loft
 from ..stack import LEFT_OUT, PARTS
 from . import keys
-from .dialogs import SweepDialog
+from .dialogs import HealDialog, SweepDialog
 from .widgets import Choice, button, label, row
 
 SHAPES = ("Rectangle", "Oval", "Lasso")
@@ -27,6 +29,8 @@ class Choosing:
         self.tab = tab
         self.before, self.add, self.live, self.next, self.of = None, False, False, 0.0, None
         self._twin = None
+        self.first = []
+        self.taken = None                              # (nodes, faces, chosen, the boxes they were chosen with)
         v = tab.view
         v.started.connect(self.start)
         v.boxed.connect(self.boxed)
@@ -49,6 +53,9 @@ class Choosing:
         if self.before is None or self.add:            # adding to a box that is still open keeps what is in it
             self.before = set(t.nodes), set(t.faces), set(t.edges)
         self.of, self.next = t.m, 0.0
+        self.first = self.boxes() or []                # those of a choice that this one adds to
+        if self.add and t.faces and not self.first:
+            self.first = [None]                        # some were chosen by clicking, so boxes alone do not say what is chosen
         t.op.sel = None
         t.confirm_b.show()
 
@@ -63,9 +70,18 @@ class Choosing:
         self.live = not final
         try:
             t.choose(new, final)
+            if final and t.mode == "Face":
+                if not self.add:
+                    self.first = []
+                self.taken = t.m.V, t.m.F, set(t.faces), [*self.first, t.view.boxed_space(loop, t.behind)]
         finally:
             self.live = False
         self.next = time.monotonic() + 1.5 * (time.monotonic() - t0)
+
+    def boxes(self):
+        """The boxes that the present choice was made with, or None if it was made otherwise or changed since."""
+        c, t = self.taken, self.tab
+        return c[3] if c is not None and None not in c[3] and t.m is not None and c[0] is t.m.V and c[1] is t.m.F and c[2] == t.faces else None
 
     def drop(self):
         """Take the box away. What is chosen stays."""
@@ -119,6 +135,10 @@ class Choosing:
             t.set_mode("Face")
         t.op.sel = None
         t.choose(set(map(int, faces)))
+
+    def smooth_area(self, f):
+        lab = self.tab.patch()                         # takes seconds on a very fine mesh, so only when it is asked for
+        self.choose_faces(np.nonzero(np.isin(lab, np.unique(lab[f])))[0])
 
     def mark(self, part):
         f = self.faces()
@@ -177,15 +197,55 @@ class Choosing:
             self.extrude(d.distance(), None if s is None and d.way.value() is None else d.direction(), f)
 
     def delete(self):
+        if self.boxes() is not None:                   # chosen with a box: ask about the holes
+            self.delete_and_close()
+            return
         self.tab.edit("Delete faces", lambda m, n, q, _: delete_faces(m, q), faces=self.faces())
+
+    def delete_and_close(self):
+        """Ask what to do with the holes, then delete the chosen faces and close them. It runs beside the window."""
+        t, m, f = self.tab, self.tab.m, self.faces()
+        boxes = self.boxes() if m is not None and m.bare is None and not m.cad else None
+        if not len(f):
+            return
+        size = float(np.linalg.norm(np.ptp(m.V[np.unique(m.F[f])], axis=0)))
+        d = HealDialog(t, boxes is not None, max(1e-4, .005 * size))
+        if not d.exec() or t.m is not m:
+            return
+        holes, inside, thick = d.holes.value(), d.inside.value(), d.thick.value() / 1000
+        sides = d.deep.isChecked()
+
+        def go(progress, stop):
+            info = []
+
+            def edit(b, _, q, __):
+                new, i = heal.delete(b, q, holes, inside, thick) if boxes is None else heal.delete_boxes(b, boxes, sides, holes, inside, thick)
+                info.append(i)
+                return new
+            return through(m, edit, faces=f), info[0]
+
+        def done(r):
+            if t.m is not m:
+                t.win.message("The model was changed meanwhile, so nothing was deleted", "warn")
+                return
+            t.do("Delete and close", lambda _: r[0])
+            if t.m is not m:
+                t.win.message(heal.words(r[1], holes, inside))
+        t.win.start(go, done, "Deleting and closing the holes")
+
+    def ask_loft(self):
+        text, ok = QInputDialog.getItem(self.tab, "Loft", "Between the two chosen areas, the skin runs", ["Smoothly, square out of both", "Straight"], 0, False)
+        if ok:
+            f = self.faces()
+            self.tab.edit("Loft", lambda m, n, q, _: loft(m, q, text != "Straight"), faces=f)
 
     def merge_nodes(self):
         self.tab.edit("Merge nodes", lambda m, s, *_: merge_nodes(m, s), nodes=self.tab.picked_nodes())
 
-    def round(self, r):
+    def round(self, r, flat=False):
         t = self.tab
         e, c = np.array(sorted(t.edges), int).reshape(-1, 2), t.picked_nodes() if t.mode == "Node" else []
-        t.edit("Round edges", lambda m, n, _, k: round_some(m, k, n, r), nodes=c, edges=e)
+        t.edit("Chamfer edges" if flat else "Round edges", lambda m, n, _, k: round_some(m, k, n, r, flat=flat), nodes=c, edges=e)
 
     def number(self, title, text, value, fn):
         v, ok = QInputDialog.getDouble(self.tab, title, text, value * 1000, -1e6, 1e6, 3)
@@ -250,18 +310,21 @@ class Choosing:
                 k = M.addMenu("Ungroup")
                 for g in up:
                     put(k, m.groups[g]["name"], lambda g=g: self.ungroup(g))
-            lab = t.patch()
-            put(M, "Choose the whole smooth area", lambda: self.choose_faces(np.nonzero(np.isin(lab, np.unique(lab[f])))[0]))
+            put(M, "Choose the whole smooth area", lambda: self.smooth_area(f))
             if shape:
                 M.addSeparator()
                 put(M, "Merge into one flat face", self.merge)
                 put(M, "Extrude…", self.ask_extrude)
+                put(M, "Loft between two areas…", self.ask_loft)
                 put(M, "Delete faces\t" + keys.key("delete"), self.delete)
+                put(M, "Delete and close the holes…", self.delete_and_close)
         if some and shape:
             s = t.picked_nodes()
             locked = int(m.locked[s].sum())
             if t.mode in ("Node", "Edge"):
                 put(M, "Round edge…" if t.mode == "Edge" else "Round corner…", lambda: self.number("Round", "Radius in mm", m.size() * .02, self.round))
+                if t.mode == "Edge":
+                    put(M, "Chamfer edge…", lambda: self.number("Chamfer", "Distance from the edge in mm", m.size() * .02, lambda r: self.round(r, True)))
                 if not m.cad and len(s) > 1:
                     put(M, "Merge nodes", self.merge_nodes)
             if locked < len(s):

@@ -79,7 +79,10 @@ class Model:
 
     def kinds(self):
         """A number per face, the same for faces with one stack, group and mark."""
-        return np.unique(np.c_[self.face_stack, self.tags], axis=0, return_inverse=True)[1].reshape(-1)
+        k = self.face_stack
+        for x in (self.tags[:, 0] + 1, self.tags[:, 1] + 1):
+            k = k * (int(x.max(initial=0)) + 1) + x
+        return np.unique(k, return_inverse=True)[1].reshape(-1)
 
     def edited(self, **k):
         """Changed into a mesh: whatever the solid knew no longer holds."""
@@ -1941,23 +1944,49 @@ def _prism(a, b, ends, section):
     return Manifold(Mesh64(np.ascontiguousarray(V), np.ascontiguousarray(F, np.uint64)))
 
 
-def round_some(m: Model, edges, nodes, radius, segments=48):
+def on_parts(m: Model, nodes, fn):
+    """fn(the separate parts these nodes belong to), put back among the other parts. Those are left exactly as they are."""
+    lab = pieces(m)
+    on = np.isin(lab, np.unique(lab[np.isin(m.F, both_nodes(m, nodes)).any(1)]))
+    if m.cad or on.all() or not on.any():
+        return fn(m, np.arange(len(m.V)))
+    used = np.unique(m.F[on])
+    to = np.full(len(m.V), -1)
+    to[used] = np.arange(len(used))
+    x = fn(_compact(m, m.V, m.F[on], np.nonzero(on)[0], m.locked), to)
+    rest = _compact(m, m.V, m.F[~on], np.nonzero(~on)[0], m.locked)
+    both = lambda k: np.concatenate([getattr(rest, k), getattr(x, k)])
+    return m.edited(V=both("V"), F=np.vstack([rest.F, x.F + len(rest.V)]), locked=both("locked"), face_stack=both("face_stack"),
+                    face_dir=both("face_dir"), tags=both("tags"))
+
+
+def round_some(m: Model, edges, nodes, radius, segments=48, flat=False):
+    """Round chosen sharp edges and corners, or with flat cut edges off as chamfers. Only the parts they are on are worked on."""
+    edges, nodes = np.asarray(edges, int).reshape(-1, 2), np.asarray(nodes, int)
+    if not len(edges) and not len(nodes):
+        raise ValueError("Select an edge or a corner first")
+    if flat and not len(edges):
+        raise ValueError("Select the edges to chamfer first")
+    if radius <= 0:
+        raise ValueError(f"The {'distance' if flat else 'radius'} must be above 0")
+    return on_parts(m, np.r_[edges.ravel(), nodes], lambda x, to: _round_some(x, to[edges], to[nodes], radius, segments, flat))
+
+
+def _round_some(m: Model, edges, nodes, radius, segments, flat):
     """Round chosen sharp edges (node pairs) and corners (nodes) of a closed solid.
 
     Outside edges lose material and inside edges gain it. CAD solids get an exact radius. On a mesh
     each edge is cut to a circle that touches both faces beside it, and corners take the shape a
     ball leaves. Everything else, locked nodes included, stays put.
+    flat: a flat cut instead, which begins radius away from the edge on both faces.
     """
-    edges, nodes = np.asarray(edges, int).reshape(-1, 2), np.asarray(nodes, int)
-    if not len(edges) and not len(nodes):
-        raise ValueError("Select an edge or a corner first")
     if m.cad and len(edges) and not len(nodes):
         mid = m.V[edges].mean(1)
         if m.mirror is not None:
             mid = np.vstack([mid, reflect(m.mirror, mid)])
-        return _resolid(m, _rounded(m, mid, radius))
+        return _resolid(m, _rounded(m, mid, radius, flat))
     if m.mirror is not None:
-        return _twin(m, lambda x: round_some(x, edges, nodes, radius, segments), m.V[np.r_[edges.ravel(), nodes]])
+        return _twin(m, lambda x: _round_some(x, edges, nodes, radius, segments, flat), m.V[np.r_[edges.ravel(), nodes]])
     from manifold3d import Manifold, Mesh64, OpType
     t = m.mesh()
     if not t.is_watertight:
@@ -1974,21 +2003,22 @@ def round_some(m: Model, edges, nodes, radius, segments=48):
                 sharp.setdefault(v, []).append(k)
             if k in chosen:
                 at.setdefault(v, []).append(k)
-    take, give, tri = [], [], m.V[m.F]
+    take, give, tri, far = [], [], m.V[m.F], radius
     for k in sorted(chosen):
         if k not in turn or turn[k][0] <= CREASE:
             raise ValueError("A selected edge is not sharp")
         w, p, q = turn[k]
+        radius = far / np.tan(w / 2) if flat else far  # of the circle that touches both faces that far from the edge
         a, b = m.V[k[0]], m.V[k[1]]
         z = (b - a) / np.linalg.norm(b - a)
         other = m.V[m.F[q].sum() - sum(k)]
         out = 1 if n[p] @ (other - a) < 0 else -1      # 1: an outside edge, -1: an inside one
         c = a - out * radius * (n[p] + n[q]) / (1 + n[p] @ n[q])
-        s = np.linspace(0, w, max(5, int(np.ceil(w / (2 * np.pi) * segments)) + 1))
+        s = np.array([0, w]) if flat else np.linspace(0, w, max(5, int(np.ceil(w / (2 * np.pi) * segments)) + 1))
         arc = c + out * radius * (np.sin(w - s)[:, None] * n[p] + np.sin(s)[:, None] * n[q]) / np.sin(w)
         touch = arc[[0, -1]] + (b - a) / 2
-        if max(np.linalg.norm(trimesh.triangles.closest_point(tri, np.tile(x, (len(tri), 1))) - x, axis=1).min() for x in touch) > .05 * radius:
-            raise ValueError("The radius is larger than the faces beside an edge")
+        if max(np.linalg.norm(trimesh.triangles.closest_point(tri, np.tile(x, (len(tri), 1))) - x, axis=1).min() for x in touch) > .05 * far:
+            raise ValueError(f"The {'distance' if flat else 'radius'} is larger than the faces beside an edge")
         ends = []
         for v, x, side in ((k[0], a, -1), (k[1], b, 1)):
             near = [j for j in at[v] if j != k]
@@ -2002,8 +2032,8 @@ def round_some(m: Model, edges, nodes, radius, segments=48):
             run_on = bool(t.contains([probe])[0]) != (out > 0)
             ends.append((x + side * z * (2 * radius if run_on else 0), z))
         (take if out > 0 else give).append(_prism(a, b, ends, np.vstack([a + out * 1e-3 * radius * (n[p] + n[q]), arc])))
-    balls = []
-    for v in {*at, *nodes.tolist()}:
+    balls, radius = [], far
+    for v in {} if flat else {*at, *nodes.tolist()}:
         lone = v in nodes and v not in at
         if lone and v not in sharp:
             raise ValueError("A selected node is not on a sharp corner")
@@ -2032,9 +2062,9 @@ def round_some(m: Model, edges, nodes, radius, segments=48):
     return _carry(m, trimesh.Trimesh(V, np.asarray(out.tri_verts).astype(np.int64), process=True))
 
 
-def _rounded(m, at, radius):
+def _rounded(m, at, radius, flat=False):
     k = m.cad["scale"]
-    return cad.round_edges(solid_of(m), at / k + m.cad["shift"], radius / k, m.size() / k / 1500)
+    return cad.round_edges(solid_of(m), at / k + m.cad["shift"], radius / k, m.size() / k / 1500, flat)
 
 
 def round_edges(m: Model, radius, segments=16):

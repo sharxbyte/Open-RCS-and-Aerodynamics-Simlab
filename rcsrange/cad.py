@@ -570,13 +570,13 @@ def mirror_half(shape, point, normal, reach):
     return unify(sew(faces(half) + faces(mirrored(half, point, normal))))
 
 
-def round_edges(shape, points, radius, tol):
-    """Round the edges that pass through the given points with an exact radius."""
+def round_edges(shape, points, radius, tol, flat=False):
+    """Round the edges that pass through the given points with an exact radius, or with flat cut them off that far from the edge."""
     from OCP.BRep import BRep_Tool
-    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
     from OCP.TopAbs import TopAbs_EDGE
     from OCP.TopoDS import TopoDS
-    mk, used = BRepFilletAPI_MakeFillet(shape), 0
+    mk, used = (BRepFilletAPI_MakeChamfer if flat else BRepFilletAPI_MakeFillet)(shape), 0
     for e in _each(shape, TopAbs_EDGE):
         e = TopoDS.Edge(e)
         if BRep_Tool.Degenerated_s(e):
@@ -590,7 +590,7 @@ def round_edges(shape, points, radius, tol):
             used += 1
     if not used:
         raise ValueError("The selected edges were not found on the CAD shape")
-    return _done(mk, "The radius does not fit these edges")
+    return _done(mk, f"The {'distance' if flat else 'radius'} does not fit these edges")
 
 
 def _edge_points(edge, n=24):

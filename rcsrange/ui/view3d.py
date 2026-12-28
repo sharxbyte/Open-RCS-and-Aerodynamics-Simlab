@@ -350,6 +350,15 @@ class View3D(QVTKRenderWindowInteractor):
         n = q[:, :2] / np.where(ok, q[:, 3], 1)[:, None]
         return np.stack([(n[:, 0] + 1) / 2 * w, (1 - n[:, 1]) / 2 * h], 1), ok
 
+    def boxed_space(self, loop, deep):
+        """What an outline on the widget covers, for use after the view has turned (heal.Box)."""
+        from ..heal import Box
+        w, h = max(self.width(), 1), max(self.height(), 1)
+        M = self.camera.GetCompositeProjectionTransformMatrix(w / h, -1, 1)
+        A = np.array([[M.GetElement(i, j) for j in range(4)] for i in range(4)])
+        loop = np.asarray(loop, float)
+        return Box(A, np.stack([2 * loop[:, 0] / w - 1, 1 - 2 * loop[:, 1] / h], 1), deep)
+
     def plane_move(self, p0, p1, at):
         """Movement in the scene, parallel to the screen through a point, between two mouse positions."""
         n = np.array(self.camera.GetFocalPoint()) - self.camera.GetPosition()

@@ -8,7 +8,9 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QListWidget,
 
 from .. import design, presets, sparam, sweep
 from ..const import C0
+from ..heal import HOLES, INSIDE
 from ..materials import AIR, PEC, Material
+from ..panels import SIDES
 from ..tile import pattern_heights
 from .plots import XYPlot
 from .widgets import Choice, Number, Panel, button, check, height_image, label, row
@@ -59,6 +61,54 @@ class SweepDialog(QDialog):
 
     def distance(self):
         return 4 * self.size if self.take() and self.all.isChecked() else self.far.value() / 1000
+
+
+class HealDialog(QDialog):
+    """What to do with the holes that deleting faces leaves, and with what lies behind them.
+
+    boxed: whether the faces were chosen with an outline, so that what it covered out of sight is known."""
+
+    def __init__(self, parent, boxed, thick):
+        super().__init__(parent)
+        self.setWindowTitle("Delete and close")
+        self.setMinimumWidth(520)
+        v = QVBoxLayout(self)
+        P = Panel()
+        v.addWidget(P)
+        self.deep = P.add(check("Also delete the hidden sides of what is in the box", boxed, None,
+                                "Takes the backs of the parts too, and everything in the box that would stick out of the new skin.\n"
+                                "What lies behind the new skin is kept whole"))
+        self.deep.setEnabled(boxed)
+        self.holes = P.field("Holes", Choice([(t, k) for k, t in HOLES.items()], "follow", lambda _: self.fit()))
+        self.inside = P.field("Behind them", Choice([(t, k) for k, t in INSIDE.items()], "leave", lambda _: self.fit()))
+        self.inside.setToolTip("Only separate parts that cannot be seen from outside are removed to make it solid")
+        self.thick = P.field("Thickness", Number(thick, "mm", 1000, 1e-3, 1e6, 3))
+        _ok(self, v, "Delete")
+        self.fit()
+
+    def fit(self):
+        shut = self.holes.value() != "open"
+        self.inside.setEnabled(shut)
+        self.thick.setEnabled(shut and self.inside.value() == "thick")
+
+
+class CoverDialog(QDialog):
+    """A panel over an outline: what it is, its thickness, where that lies, and how far it bulges."""
+
+    def __init__(self, parent, thick):
+        super().__init__(parent)
+        self.setWindowTitle("Cover with a panel")
+        self.setMinimumWidth(480)
+        v = QVBoxLayout(self)
+        P = Panel()
+        v.addWidget(P)
+        self.what = P.field("It is", Choice([("Window glass", "Window"), ("Part of the body", "Body")]))
+        self.thick = P.field("Thickness", Number(thick, "mm", 1000, 1e-3, 1e6, 3))
+        self.side = P.field("It lies", Choice([(t, k) for k, t in SIDES.items()], "both"))
+        self.bulge = P.field("Bulge", Number(0, "mm", 1000, -1e6, 1e6, 3))
+        self.bulge.setToolTip("How much further out the middle lies than the outline alone would give. Below 0: further in")
+        self.smooth = P.add(check("Smooth curve through the points", False, None, "Otherwise straight lines run from point to point"))
+        _ok(self, v, "Add the panel")
 
 
 class MaterialDialog(QDialog):

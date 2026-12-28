@@ -256,9 +256,14 @@ def _split(m, f, P, lo, hi):
     facing = n @ axis(f)
     near = (q.max(1) > P.min(0)).all(1) & (q.min(1) < P.max(0)).all(1) & (h.max(1) > lo) & (h.min(1) < hi) & (np.abs(facing) > 1e-3)
     big = float(np.ptp(P, axis=0).max())
+    i, on = np.nonzero(near)[0], np.zeros(int(near.sum()), bool)     # only those that a piece of the outline may cross
+    lo2, hi2, R = q[i].min(1), q[i].max(1), np.roll(P, -1, 0)
+    for a, b in zip(np.minimum(P, R), np.maximum(P, R)):
+        on |= ((lo2 <= b) & (hi2 >= a)).all(1)
+    near = i[on]
     tool, V, F, src = CrossSection([P / big]), [m.V], [], []
     count, keep = len(m.V), np.ones(len(m.F), bool)
-    for i in np.nonzero(near)[0]:
+    for i in near:
         c = CrossSection([(q[i] if area(q[i]) > 0 else q[i][::-1]) / big])
         pieces = [x for x in (c ^ tool, c - tool) if x.area() > 1e-12]
         if len(pieces) < 2:
@@ -629,9 +634,11 @@ def flow_area(f):
     return f["area"] if "area" in f else open_area(f)
 
 
-def _drape(m, f, code):
-    """Draw an outline onto a mesh as if it were cloth: every face under it that can be seen from outside, small steps and all."""
-    P, b, a, size = ring(f), Surface(m), axis(f), m.size()
+def _drape(m, f, code, size, sheet):
+    """Draw an outline onto a mesh as if it were cloth: every face under it that can be seen from outside, small steps and all.
+
+    m may be only the faces under the outline. size, sheet: of the whole model, and whether that has open edges."""
+    P, b, a = ring(f), Surface(m), axis(f)
     lo, hi = P.min(0), P.max(0)
     g = np.stack(np.meshgrid(*(np.linspace(lo[i], hi[i], 27)[1:-1] for i in (0, 1))), -1).reshape(-1, 2)
     Q = np.vstack([P.mean(0) + (P - P.mean(0)) * .99, g])
@@ -650,10 +657,55 @@ def _drape(m, f, code):
     m = _split(m, f, P, low, high)
     t, n, _ = face_geometry(m.V, m.F)
     q, h = flat(f, t.mean(1))
-    on = inside(P, q) & (h > low) & (h < high) & ((n @ a > -.2) | b.open)
+    on = inside(P, q) & (h > low) & (h < high) & ((n @ a > -.2) | sheet)
     if not on.any():
         raise ValueError("The outline misses the surface")
     return replace(m, opens=np.where(on, code, m.opens))
+
+
+def _loose_ends(F):
+    """How many edges have no face on their other side."""
+    k = int(F.max()) + 1 if len(F) else 1
+    a, b = F.ravel(), np.roll(F, -1, 1).ravel()
+    e = np.sort(np.minimum(a, b) * k + np.maximum(a, b))
+    return int((np.diff(np.flatnonzero(np.r_[True, e[1:] != e[:-1], True])) % 2).sum())
+
+
+def _column(m, f):
+    """The faces that an outline, or one moved a little beside it, lies over or under. No other face can be changed by drawing it.
+
+    An edge that only one face of the column has does not reach the outline, or its other face would be in the column too."""
+    P = ring(f)
+    room = .02 * float(np.ptp(P, axis=0).max())
+    q = flat(f, m.V)[0]
+    x, y = q[:, 0][m.F], q[:, 1][m.F]
+    lo, hi = P.min(0) - room, P.max(0) + room
+    return (x.max(1) > lo[0]) & (x.min(1) < hi[0]) & (y.max(1) > lo[1]) & (y.min(1) < hi[1])
+
+
+def _put_back(m, under, new):
+    """A mesh whose faces under are replaced by those of new, which was made from them alone. Nodes at the same place are joined."""
+    from scipy.spatial import cKDTree
+    rest = np.nonzero(~under)[0]
+    edge = np.intersect1d(np.unique(m.F[under]), np.unique(m.F[rest]))      # the nodes that both have
+    at = len(m.V) + np.arange(len(new.V))
+    if len(edge):
+        d, i = cKDTree(new.V).query(m.V[edge])
+        if (d > 1e-9 * m.size()).any() or len(np.unique(i)) < len(i):
+            V = {}                                     # several nodes at one place: by number among those of that place
+            for j, p in enumerate(new.V):
+                V.setdefault(p.tobytes(), []).append(j)
+            i = np.array([V[m.V[e].tobytes()].pop() if V.get(m.V[e].tobytes()) else -1 for e in edge])
+            if (i < 0).any():
+                raise ValueError("The outline could not be drawn cleanly. Move its points a little")
+        at[i] = edge
+    V, F = np.vstack([m.V, new.V]), np.vstack([m.F[rest], at[new.F]])
+    used = np.unique(F)
+    idx = np.full(len(V), -1)
+    idx[used] = np.arange(len(used))
+    join = lambda a, b: np.concatenate([a[rest], b])
+    return replace(m, V=V[used], F=idx[F], locked=np.r_[m.locked, new.locked][used], opens=join(m.opens, new.opens), recipe=None,
+                   face_stack=join(m.face_stack, new.face_stack), face_dir=join(m.face_dir, new.face_dir), tags=join(m.tags, new.tags))
 
 
 def imprint(m: Model, f):
@@ -661,12 +713,26 @@ def imprint(m: Model, f):
     f, got = {**f, "kind": "Window"}, []
 
     def draw(b, *_):
-        put, closed, (at, u, v, _) = apply if b.cad else _drape, b.mesh().is_watertight, frame(f)
-        for i, j in NUDGE[:1] if b.cad else NUDGE:     # an outline that almost follows the mesh's own edges leaves slits: beside them it does not
-            x, k = b, {**f, "at": (at + width(f) * (i * u + j * v)).tolist()}
+        if b.cad:
+            x = b
+            for c, g in ((0, f), (8, mirrored(b, f))):
+                x = x if g is None else apply(x, g, c)
+            got.append((x, x.opens >= 0))
+            return replace(x, opens=np.full(len(x.F), -1))
+        sheet, size, (at, u, v, _) = _loose_ends(b.F) > 0, b.size(), frame(f)
+        under = np.zeros(len(b.F), bool)
+        for g in (f, mirrored(b, f)):
+            under |= False if g is None else _column(b, g)
+        if not under.any():
+            raise ValueError("The outline misses the surface")
+        some = replace(b, V=b.V, F=b.F[under], opens=None, bare=None, features=[], **b.of(under))
+        ends = _loose_ends(some.F)
+        for i, j in NUDGE:                             # an outline that almost follows the mesh's own edges leaves slits: beside them it does not
+            x, k = some, {**f, "at": (at + width(f) * (i * u + j * v)).tolist()}
             for c, g in ((0, k), (8, mirrored(b, k))):
-                x = x if g is None else put(x, g, c)
-            if not closed or x.mesh().is_watertight:
+                x = x if g is None else _drape(x, g, c, size, sheet)
+            if sheet or _loose_ends(x.F) == ends:
+                x = _put_back(b, under, x)
                 got.append((x, x.opens >= 0))
                 return replace(x, opens=np.full(len(x.F), -1))
         raise ValueError("The outline could not be drawn cleanly. Move its points a little")
